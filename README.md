@@ -71,22 +71,83 @@ Read [TEMPLATE_RULES.md](TEMPLATE_RULES.md) first. In short:
 
 ## Capybara Springs (the game in `src/game`)
 
-Look after a mountain hot spring for capybaras through one autumn day. Pick yuzu from the
-four trees and tip them into the pools (Carry: E, controller X, touch "Carry"). Carry warm
-stones from the hearth to the pool rims to keep the water warm. Rake the maple leaves that
-blow in (Rake: F or left mouse, right trigger, touch "Rake"). Hurry (Shift, B) gives a short
-burst of speed. The warmer, fruitier and tidier the spring, the more capybaras wander in.
+You look after a mountain hot spring for capybaras through one autumn day. The warmer, fruitier
+and tidier the spring, the more capybaras wander in. Welcome twelve and the day hurries to dusk,
+where the run ends on a picture of the spring.
 
-- **Win:** welcome 12 guests. The day then rushes to dusk and ends with a picture of the
-  spring.
-- **Lose:** every pool goes cold (a keeper who does nothing loses in about 65 to 85 s), or dusk
-  comes first (about 5.5 minutes), which also ends on the picture.
-- **Season:** chosen on the title screen. First snow cools the pools faster and brings more
-  leaves.
+**Actions** (each one is used):
 
-Files: `index.ts` (rules), `world.ts` (valley, sky, day light), `spring.ts` (pools, hearth,
-trees), `capybaras.ts`, `leaves.ts`, `keeper.ts`, `fx.ts`, `audio.ts`, `overlay.ts` and
-`textures.ts`. The design notes are in [DESIGN.md](DESIGN.md).
+- **Carry** (E, controller X, touch "Carry") picks yuzu from the four trees and takes stones
+  from the hearth. At a pool it tips the basket in. At the hearth it also feeds your leaf sack
+  to the fire. The basket holds four things.
+- **Rake** (F or left mouse, right trigger, touch "Rake") sweeps up leaves on the ground and on
+  the pools into a leaf sack (up to 24). It also shoos snow monkeys.
+- **Hurry** (Shift, controller B) is a short burst of speed that recharges. Rushing into a
+  monkey shoos it.
+
+**How the mechanics fit together:**
+
+1. **Warmth.** The pools cool all the time, and faster as the day goes on and more guests
+   soak. A warm stone adds 0.4 warmth to a pool. A pool at 0.8 warmth or more loses only half
+   to a cold wind.
+2. **Fruit.** Floating yuzu make a pool comfier. Guests eat them, and monkeys steal them.
+3. **Leaves into fire.** Raked leaves fill the sack. Feeding them to the hearth fire makes it
+   burn higher: each leaf adds 0.045. The fire burns down through the day and is knocked back
+   by cold winds. A higher fire reheats the stones faster (0.4x to 1.2x speed). At 60% or more
+   it is *roaring*, and stones taken from it are *hot*: they add 1.5 times the warmth. Leaves
+   left in a pool also make it less comfy.
+4. **Snow monkeys** (opponent). From the third guest on, macaques come over the back fence.
+   Each one heads for the pool with the most fruit, sits on the rim and takes a yuzu every few
+   seconds, up to two, then leaves. Shoo one with the rake or Hurry and it runs off. Any fruit it
+   was holding drops back into the pool (+15 score). The HUD tags every monkey and says
+   "Monkey stealing yuzu" while one is stealing.
+5. **Cold winds** (hazard). From the fifth guest on, a wind off the peak is announced with a
+   countdown (counter "Cold wind: in N s", frost at the screen edges, the wind sound rising).
+   When it hits, every pool loses warmth (half for very warm pools) and the fire is knocked
+   back. Snow blows across the valley and more leaves come down.
+6. **Leaf gusts** (hazard). Every 30 to 50 s, more maple leaves come down.
+
+**Shape of a run:**
+
+- **Opening (taught by play).** The objective line names the next job, and a column of light
+  stands over where to do it. The jobs are: pick a yuzu, tip it into a pool, take a warm stone,
+  set it on a rim, rake leaves, feed the fire. Each step plays a chime and names the next.
+- **Rising pressure.** Monkeys come from guest 3. From guest 6 two can be in at once. Cold winds
+  come from guest 5, and leaves fall faster as the day goes on.
+- **Peak.** The ninth guest brings the *evening chill*: the strongest wind of the day
+  (1.25 times as strong, with a longer warning) and an extra monkey at once.
+- **End.** With twelve guests the day rushes to dusk and the picture is taken (won). If dusk
+  comes first, it also ends on the picture (not won). If every pool goes cold, the guests go
+  home (lost).
+
+**Options on the title screen:**
+
+| Difficulty | Day length | Cooling | Monkey steals every | Monkeys at once | Wind chill | Wind every | Warning |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Steady (default) | 380 s | x1.0 | 3.8 s | up to 2 | 0.16 | ~70 s | 11 s |
+| Gentle | 420 s | x0.88 | 5.5 s | up to 2 | 0.10 | ~85 s | 14 s |
+| Brisk | 340 s | x1.18 | 2.7 s | up to 3 | 0.22 | ~58 s | 8 s |
+
+The Season option is separate. First snow cools the pools 1.3 times as fast and brings more
+leaves.
+
+**HUD:**
+- Objective: the goal and the guest count, plus the next lesson during the opening.
+- Meters: Spring warmth (this is `health`), Hearth fire, Coziness, Daylight.
+- Counters: Guests, Basket, Leaf sack, and Cold wind while one is coming.
+- Overlay (`overlay.ts`): a tag over each pool, monkey tags, the frost edge and the photo frame.
+
+Every action answers right away in motion and light:
+- Picking, taking a stone, tipping, raking, stoking the fire, shooing and a guest arriving each
+  give a short burst of coloured point light (`fx.flash`) and particles. The keeper also
+  squashes and stretches.
+- Feeding the fire makes the flames and the hearth light flare.
+- A cold wind flashes blue light over each pool, and snow blows across the valley.
+
+Files: `index.ts` (rules and pacing), `world.ts`, `spring.ts` (pools, hearth stones, trees),
+`fire.ts` (hearth fire), `macaques.ts` (snow monkeys), `capybaras.ts`, `leaves.ts`, `keeper.ts`,
+`fx.ts` (particles, light flashes, beacon, snow), `audio.ts`, `overlay.ts`, `textures.ts`.
+Design notes: [DESIGN.md](DESIGN.md).
 
 ### Install, preview, rebuild
 
@@ -97,75 +158,86 @@ npm run build          # publisher source check, then the production build into 
 npx vite preview       # serve the built dist/ locally (default http://localhost:4173)
 ```
 
-`dist/` is committed: `index.html` plus `assets/`, with relative URLs (`base: './'`), so
-it works from any static host or subpath. Rebuild it with `npm run build` after any change in
-`src/game`.
+`dist/` is committed (`index.html` plus `assets/`). It uses relative URLs (`base: './'`), so it
+works from any static host or subpath. `dist/` is in `.gitignore`, so add it with
+`git add -f dist` after `npm run build`.
 
-### Validation (what was actually run)
+### Validation (stage 2, what was actually run)
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Publisher source check | `npm run build` (runs `node scan/check.mjs`) | `src/game is clean (11 files)` |
+| Publisher source check | `npm run check` / first step of `npm run build` | `src/game is clean (13 files)` |
 | Typecheck | `npx tsc --noEmit -p .` | passed, no errors |
-| Production build | `npm run build` | passed; `dist/index.html`, one CSS file (10.6 kB), one JS file (755 kB, 208 kB gzip) |
-| Non-ASCII in source | `LC_ALL=C grep -nP '[^\x00-\x7F]' src/game/*.ts` | none |
-| Rules simulation | esbuild bundle of `src/game/index.ts` run in Node against a mock kit (scratch harness, not committed) | see below |
+| Production build | `npm run build` | passed. Wrote `dist/index.html`, one CSS file (10.6 kB) and one JS file (770 kB, 213 kB gzip) |
+| Non-ASCII outside comments | `LC_ALL=C grep -nP '[^\x00-\x7F]' src/game/*.ts` | none |
+| Rules simulation | esbuild bundle of `src/game/index.ts` run in Node against a mock kit, with a scripted keeper (scratch harness, not committed) | see below |
 
-The simulation drove `update(dt, input)` at 30 steps a second with a real `InputState`
-(move, use, primary, dash) and read `snapshot()` and the HUD calls:
+The harness ran `update(dt, input)` at 30 steps a second with a real `InputState` (move,
+use, primary, dash). It checked `snapshot()` every step and failed the run if `progress` ever
+went down. None did. The scripted keeper is crude: no camera, straight-line walking, and fixed
+priorities (shoo nearby monkeys, carry up to four stones to the coldest pool, keep fruit up, rake
+leafy pools, feed the fire).
 
-- **Idle keeper:** `kit.end({ won: false, title: 'The pools went cold' })` at 81 s in
-  Autumn and at 64 s in First snow, inside the 120 s limit.
-- **Scripted keeper** (walks hearth, tree, pool, rim, rakes on the way): won in 5 of 5 Autumn
-  runs, at 2:58 to 3:12 of play plus about 4 s of dusk and photo. In First snow it reached 10
-  of 12 by dusk and lost with "Dusk on the spring".
-- `progress` never went down in any run. `health` stayed between 0 and 1. `stats` held only
-  numbers.
-- Tuning changes made from these runs:
-  - floating leaves drift out to the rim, where the rake can reach them (`src/game/leaves.ts:159`);
-  - leaves on the moss blow away after 45 to 75 s;
-  - guests eat less often;
-  - arrivals are spaced at 10 s plus 1 s per guest, so a good run lasts more than 3 minutes.
+Final source:
 
-**Not performed:** every check that needs a browser. Playwright is installed, but Chromium
-cannot start on this machine (`libglib-2.0.so.0: cannot open shared object file`), and
-there is no root access to install it. That means:
-- no rendered screenshots at 320, 390 or 1440 wide;
-- no frame-rate measurement and no console check in a browser;
-- the design probe `node .imd/reads/skills/design-critic/scripts/taste.mjs --out test/scratch/taste`
-  ended at its `render` check with the same launch error.
+| Run | Result |
+| --- | --- |
+| Idle keeper, Gentle / Steady / Brisk (Autumn) | cold loss at 99 s / 82 s / 65 s |
+| Idle keeper, Steady, First snow | cold loss at 68 s |
+| Gentle, Autumn | won at 3:02; one run reached dusk (7:02) one guest short |
+| Steady, Autumn | won at 3:36. Three runs reached dusk (6:22) with 11 or fewer guests. An earlier batch on the same tuning won 2 of 4 (3:02, 3:18) |
+| Brisk, Autumn | cold loss at 4:32 with 10 of 12 (the bot has not won Brisk) |
+| Steady, First snow | cold loss at 6:04 |
 
-The game's visual quality, the HUD overlay's placement in the three kit layouts, and the
-30 fps target are therefore verified from source only.
+- The opening lessons all completed in about 75 s.
+- Monkeys began at guest 3, cold winds at guest 5, and the evening chill at guest 9 in every run.
+- The bot's losses come from slow trips. It carries one load at a time and walks into rocks.
+  A player who fills the basket and feeds the fire before each wind should win Steady. Brisk is
+  meant as a challenge.
 
-### Better Interface review (game-owned surfaces)
+Tuning changed during these runs:
+- cold-wind strength lowered (0.27 to 0.16 on Steady);
+- the peak brings one extra monkey, not two;
+- each guest asks for a little less coziness;
+- a stone adds 0.4 warmth (0.6 when hot);
+- the day is longer (380 s on Steady).
 
-Scope: what `src/game` controls. That is the theme colours, all text handed to the kit, the
-HUD canvas overlay, prompts, reduced motion, and the end-of-run text. The kit's screens and CSS
-are protected and outside this change.
+**Not performed:** every check that needs a browser.
+- Playwright cannot load here. The design probe
+  `node .imd/reads/skills/design-critic/scripts/taste.mjs --out test/scratch/taste` stopped at
+  its `render` check ("Playwright is not installed where this script can find it"). The home
+  directory is outside this sandbox, and the stage 1 run found that Chromium cannot start on
+  this machine (missing `libglib-2.0`).
+- So there are no screenshots at 320, 390 or 1440 wide, and no frame-rate or console check.
+- The new lights, flames, snow, beacon and overlay tags were checked from source only.
+
+### Better Interface review (game-owned surfaces, stage 2)
+
+Scope: what `src/game` controls. That is the theme, all text handed to the kit, the HUD canvas
+overlay, prompts, reduced motion and the end text. The kit's screens, CSS and root
+`index.html` are protected.
 
 | Domain | Coverage | Notes |
 | --- | --- | --- |
-| Accessibility | Checked (source) | `kit.reducedMotion` skips the photo flash (`src/game/overlay.ts:103`); there is no camera shake; cold state is text plus colour; all input goes through the kit's keyboard, touch and controller paths. Focus and keyboard on the menus belong to the kit and were not reviewed. |
-| Layout | Checked (source) | The overlay is clamped and clipped to `kit.hud.layout().free` every frame. It was not rendered. |
-| Writing | Checked | One verb per action (Carry, Rake, Hurry) used the same way in prompts and on the controls screen; hints say what to do next (`src/game/index.ts:141`); end reasons are one sentence. |
-| Typography | Checked (source) | The overlay has one size and weight (12 px, 600). |
-| Colors | Checked (source), no measured contrast | Cream ink on a slate surface, a persimmon accent. Contrast was not measured: no browser. |
-| UI | Checked (source) | Pool tag states: near (opaque) and far (82%), warm and cold. |
+| Accessibility | Checked (source) | Monkey tags say "Monkey" / "Monkey stealing yuzu", so colour is not the only cue (`src/game/overlay.ts:105`). The cold wind has text, a counter and sound as well as frost. With reduced motion, light flashes drop to 40% (`src/game/fx.ts`) and the photo flash is skipped. There is no camera shake. |
+| Layout | Checked (source) | Monkey tags and frost are clamped and clipped to `layout().free` like the pool tags. A tag for a monkey behind the camera is pinned to the bottom edge of the free box. |
+| Writing | Checked | One verb per action, used the same way in prompts and lessons. Lessons say what to do next ("Next: tip the yuzu into a pool"). The cold wind gives a time and a remedy. |
+| Typography | Checked (source) | The overlay still has one style (12 px, 600). Kit text sizes are the kit's. |
+| Colors | Checked (source), no measured contrast | A stealing monkey is a deep red plate with cream text. Others use the slate plate. Contrast was not measured. |
+| UI | Checked (source) | Beacon states: shown for the current lesson, hidden once the lessons are done. The Cold wind counter appears only while a wind is coming. |
 
-Findings fixed:
-1. MEDIUM. The leaf count was a bare orange number, so its meaning rested on colour. It now
-   reads "3 leaves" (`src/game/overlay.ts:86`).
-2. LOW. The "Cold" label could be clipped when a tag was clamped to the top of the free area.
-   It now moves below the tag (`src/game/overlay.ts:92`).
-3. MEDIUM. The player had no warning before losing to cold. A spoken warning now plays when
-   average warmth falls below 0.3 (`src/game/index.ts:407`), and a hint names the weakest
-   pool when guests stop arriving.
+Findings fixed in this stage:
+1. MEDIUM. The difficulty option was labelled "Pace", which hid what it was. It is now
+   "Difficulty" (`src/game/index.ts`, `options`).
+2. MEDIUM. The light bursts on every action ignored reduced motion. They are now dimmed to 40%
+   (`src/game/fx.ts`, `flash`).
+3. LOW. The Score counter competed with four counters on a phone. It was removed: the score
+   still shows on the end screen through `snapshot().score`.
 
 Remaining limitations:
-- Root `index.html` is protected platform code, so the meta tags, favicon and og:image are
-  unchanged. The kit sets `document.title` to "Capybara Springs" at run time.
-- The kit's own uppercase, tracked styles in `shell.css` would be flagged by the house checks
-  (casing, tracking), but the game cannot change them.
-- Status: **Incomplete for browser verification**, complete for build, typecheck, source check
-  and rules simulation.
+- On a small upright phone, monkey tags can overlap pool tags.
+- Root `index.html` is protected platform code, so its title, favicon, description and og tags
+  are the template's. The kit sets the document title at run time.
+- The kit's own uppercase, tracked styles in `shell.css` cannot be changed by the game.
+- Status: **incomplete for browser verification**. Build, typecheck, source check and rules
+  simulation are complete.

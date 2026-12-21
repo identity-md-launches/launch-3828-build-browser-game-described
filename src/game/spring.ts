@@ -9,7 +9,7 @@ import type { World } from './world';
 export const MAX_FRUIT = 6;
 const STEAM = 48;
 const CAIRN = 5;
-const STONE_WARMTH = 0.35;
+const STONE_WARMTH = 0.4;
 const FRUIT_REGROW = 6.5;
 const STONE_REHEAT = 4.5;
 
@@ -25,7 +25,10 @@ export interface Spring {
   /** 0 to 1: how pleasant pool i is to a capybara. */
   comfort(i: number): number;
   addFruit(i: number): void;
-  addStone(i: number): void;
+  /** A warm stone on pool i's rim; a hot one from a roaring fire warms more. */
+  addStone(i: number, hot: boolean): void;
+  /** Cold wind: pool i loses warmth; a pool kept very warm loses half. */
+  chill(i: number, amount: number): void;
   eatFruit(i: number): boolean;
   /** Stones on the hearth hot enough to carry. */
   readyStones(): number;
@@ -33,7 +36,7 @@ export interface Spring {
   treeFruit(t: number): number;
   pickFruit(t: number): boolean;
   reset(warmth: number): void;
-  update(dt: number, time: number, cooling: number): void;
+  update(dt: number, time: number, cooling: number, reheat: number): void;
 }
 
 export function buildSpring(kit: Kit, scene: THREE.Scene, world: World): Spring {
@@ -116,7 +119,8 @@ export function buildSpring(kit: Kit, scene: THREE.Scene, world: World): Spring 
     pools,
     comfort,
     addFruit(i) { pools[i].fruit = Math.min(MAX_FRUIT, pools[i].fruit + 1); },
-    addStone(i) { pools[i].warmth = Math.min(1, pools[i].warmth + STONE_WARMTH); },
+    addStone(i, hot) { pools[i].warmth = Math.min(1, pools[i].warmth + STONE_WARMTH * (hot ? 1.5 : 1)); },
+    chill(i, amount) { pools[i].warmth = Math.max(0, pools[i].warmth - amount * (pools[i].warmth >= 0.8 ? 0.5 : 1)); },
     eatFruit(i) {
       if (pools[i].fruit <= 0) return false;
       pools[i].fruit -= 1;
@@ -140,9 +144,9 @@ export function buildSpring(kit: Kit, scene: THREE.Scene, world: World): Spring 
       for (let k = 0; k < heat.length; k += 1) heat[k] = 1;
       for (let k = 0; k < treeFruitCount.length; k += 1) { treeFruitCount[k] = 3; regrow[k] = 0; }
     },
-    update(dt, time, cooling) {
+    update(dt, time, cooling, reheat) {
       pools.forEach((p, i) => {
-        p.warmth = Math.max(0, p.warmth - dt * (cooling + p.guests * 0.0008));
+        p.warmth = Math.max(0, p.warmth - dt * (cooling + p.guests * 0.0006));
         const site = world.pools[i];
         site.waterMaterial.color.copy(cold).lerp(warm, p.warmth);
         site.waterMaterial.emissiveIntensity = 0.15 + p.warmth * 0.45;
@@ -186,7 +190,7 @@ export function buildSpring(kit: Kit, scene: THREE.Scene, world: World): Spring 
       }
 
       world.hearth.stones.forEach((stone, k) => {
-        if (heat[k] < 1) heat[k] = Math.min(1, heat[k] + dt / STONE_REHEAT);
+        if (heat[k] < 1) heat[k] = Math.min(1, heat[k] + (dt * reheat) / STONE_REHEAT);
         stone.visible = heat[k] > 0.15;
         const mat = stone.material;
         if (mat instanceof THREE.MeshStandardMaterial) mat.emissiveIntensity = heat[k] >= 1 ? 1.0 + Math.sin(time * 4 + k) * 0.2 : heat[k] * 0.4;

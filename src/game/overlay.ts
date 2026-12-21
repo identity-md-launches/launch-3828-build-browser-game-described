@@ -16,6 +16,10 @@ export interface OverlayState {
   /** 0 to 1 while the photo is being taken, else -1. */
   photo: number;
   reducedMotion: boolean;
+  /** Monkeys that are after the fruit. */
+  monkeys: Array<{ x: number; y: number; z: number; stealing: boolean }>;
+  /** 0 to 1: frost creeping in from the edges while a cold wind blows. */
+  frost: number;
 }
 
 const v = new THREE.Vector3();
@@ -93,6 +97,39 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
       }
     }
     ctx.globalAlpha = 1;
+
+    // A tag over every monkey after the fruit, kept on screen so the keeper can find it.
+    for (const m of state.monkeys) {
+      v.set(m.x, m.y, m.z).project(state.camera);
+      const behind = v.z > 1;
+      const text = m.stealing ? 'Monkey stealing yuzu' : 'Monkey';
+      const mw = ctx.measureText(text).width + 20;
+      let mx = (v.x * 0.5 + 0.5) * layout.width - mw / 2;
+      let my = (-v.y * 0.5 + 0.5) * layout.height - 26;
+      if (behind) { mx = layout.width - mx - mw; my = box.b - 26; }
+      mx = Math.max(box.l, Math.min(box.r - mw, mx));
+      my = Math.max(box.t, Math.min(box.b - 24, my));
+      ctx.fillStyle = m.stealing ? 'rgba(150,40,36,0.9)' : 'rgba(30,36,44,0.8)';
+      roundRect(ctx, mx, my, mw, 24, 12);
+      ctx.fill();
+      ctx.strokeStyle = '#ff9a8a';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = '#fff4ec';
+      ctx.textAlign = 'center';
+      ctx.fillText(text, mx + mw / 2, my + 12);
+    }
+
+    // Frost at the edges of the view while the cold wind blows.
+    if (state.frost > 0.01) {
+      const w = box.r - box.l;
+      const h = box.b - box.t;
+      const g = ctx.createRadialGradient(box.l + w / 2, box.t + h / 2, Math.min(w, h) * 0.35, box.l + w / 2, box.t + h / 2, Math.max(w, h) * 0.75);
+      g.addColorStop(0, 'rgba(200,230,255,0)');
+      g.addColorStop(1, `rgba(200,230,255,${0.4 * state.frost})`);
+      ctx.fillStyle = g;
+      ctx.fillRect(box.l, box.t, w, h);
+    }
   } else {
     // The picture of the spring: a cream frame closes in, and a flash.
     const k = Math.min(1, state.photo * 2);

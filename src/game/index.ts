@@ -6,6 +6,16 @@
 // day ends with a picture of a full spring. If every pool goes cold the
 // guests pad home early, so a keeper who does nothing loses in about 90 s.
 //
+// Stage two adds what pushes back: snow monkeys that come down off the ridge
+// to steal floating fruit (shoo them with the rake or a hurried rush), cold
+// winds off the peak that knock warmth out of every pool and the hearth fire
+// (a pool kept very warm loses only half), and the fire itself, which burns
+// down through the day and roars again when fed the leaves the keeper rakes
+// up. A roaring fire heats stones faster and hotter. The opening teaches each
+// job in turn with a column of light over where to go next; monkeys come
+// after the third guest, the cold winds after the fifth, and the ninth guest
+// brings the evening chill, the peak of the day.
+//
 // This file is the rules of the run. The valley is in world.ts, the pools in
 // spring.ts, the guests in capybaras.ts, leaves in leaves.ts, the keeper in
 // keeper.ts, sound in audio.ts, effects in fx.ts and the HUD drawing in overlay.ts.
@@ -13,9 +23,11 @@ import * as THREE from 'three';
 import type { Game, GameDefinition, InputState, Kit, RunOptions } from '../platform/kit/types';
 import { createSound } from './audio';
 import { buildHerd, type HerdEvents } from './capybaras';
+import { buildFire, ROARING } from './fire';
 import { buildFx } from './fx';
 import { buildKeeper, type Carry } from './keeper';
 import { buildLeaves } from './leaves';
+import { buildTroop, type MonkeyEvents } from './macaques';
 import { clearOverlay, drawOverlay, type PoolTag } from './overlay';
 import { buildSpring, MAX_FRUIT } from './spring';
 import { buildWorld } from './world';
@@ -23,7 +35,6 @@ import { buildWorld } from './world';
 type Phase = 'play' | 'sunset' | 'photo' | 'over';
 
 const GOAL = 12;
-const DAY_SECONDS = 330;
 const CAPACITY = 4;
 const SPEED = 4.3;
 const HURRY_SPEED = 7.5;
@@ -32,10 +43,40 @@ const HURRY_RECHARGE = 1.6;
 const RAKE_REACH = 1.8;
 const RAKE_EVERY = 0.22;
 const START_WARMTH = 0.75;
-const COOLING = 0.0085;
+const COOLING = 0.0068;
 const REACH_TREE = 2.3;
 const REACH_HEARTH = 2.7;
 const REACH_POOL = 1.9;
+
+const SACK = 24;
+const SHOO_REACH = 2.4;
+const HURRY_SHOO = 1.8;
+
+interface Tuning {
+  cooling: number;
+  day: number;
+  stealEvery: number;
+  monkeyGap: number;
+  monkeyMax: number;
+  chill: number;
+  burn: number;
+  warn: number;
+  windGap: number;
+}
+const GENTLE: Tuning = { cooling: 0.88, day: 420, stealEvery: 5.5, monkeyGap: 55, monkeyMax: 2, chill: 0.1, burn: 0.003, warn: 14, windGap: 85 };
+const STEADY: Tuning = { cooling: 1, day: 380, stealEvery: 3.8, monkeyGap: 40, monkeyMax: 2, chill: 0.16, burn: 0.004, warn: 11, windGap: 70 };
+const BRISK: Tuning = { cooling: 1.18, day: 340, stealEvery: 2.7, monkeyGap: 30, monkeyMax: 3, chill: 0.22, burn: 0.005, warn: 8, windGap: 58 };
+const tuningFor = (id: string): Tuning => (id === 'gentle' ? GENTLE : id === 'brisk' ? BRISK : STEADY);
+
+// The opening: each job once, in order, with a column of light over where to go.
+const LESSONS: string[] = [
+  'pick a yuzu from a yuzu tree',
+  'tip the yuzu into a pool',
+  'take a warm stone from the hearth',
+  'set the stone on a pool rim',
+  'hold Rake to sweep up leaves',
+  'feed the leaves to the hearth fire',
+];
 
 const minutes = (s: number): string => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
@@ -49,6 +90,8 @@ function setup(kit: Kit): Game {
   const leaves = buildLeaves(kit, scene, world);
   const herd = buildHerd(kit, scene, world);
   const fx = buildFx(kit, scene);
+  const fire = buildFire(kit, scene, world);
+  const troop = buildTroop(kit, scene, world);
   const sound = createSound(kit);
   const keeper = buildKeeper(kit);
   scene.add(keeper.group);
@@ -91,13 +134,32 @@ function setup(kit: Kit): Game {
   let started = false;
   let waiting = 0;
   let warnedCold = false;
+  let tune: Tuning = STEADY;
+  let sack = 0;
+  let fed = 0;
+  let hotInBasket = 0;
+  let stonesPlaced = 0;
+  let shooed = 0;
+  let stolen = 0;
+  let lesson = 0;
+  let monkeyIn = 0;
+  let monkeysOn = false;
+  let windIn = 0;
+  let windOn = false;
+  let warnLeft = -1;
+  let blowLeft = 0;
+  let bigWind = false;
+  let peaked = false;
+  let bounce = 0;
+  let sackFullSaid = false;
+  const monkeyTags: Array<{ x: number; y: number; z: number; stealing: boolean }> = [];
 
   const niceness = (): number => {
     let sum = 0;
     for (let i = 0; i < spring.pools.length; i += 1) sum += spring.comfort(i);
     return 0.8 * (sum / spring.pools.length) + 0.2 * (1 - Math.min(leaves.ground(), 40) / 40);
   };
-  const needFor = (guests: number): number => 0.26 + 0.029 * guests;
+  const needFor = (guests: number): number => 0.22 + 0.022 * guests;
   const warmth = (): number => {
     let sum = 0;
     for (const p of spring.pools) sum += p.warmth;
@@ -128,6 +190,37 @@ function setup(kit: Kit): Game {
     squeak() { sound.play('squeak'); },
   };
 
+  const monkeyEvents: MonkeyEvents = {
+    fruitiest() {
+      let best = -1;
+      for (let i = 0; i < spring.pools.length; i += 1) if (spring.pools[i].fruit > 0 && (best < 0 || spring.pools[i].fruit > spring.pools[best].fruit)) best = i;
+      return best;
+    },
+    steal(i) { return phase === 'play' && spring.eatFruit(i); },
+    stole(x, y, z) {
+      stolen += 1;
+      fx.splash(x, y, z, 0xffd23f, 4);
+      sound.play('chatter');
+    },
+  };
+
+  // Scare off any monkey in reach; fruit it was holding goes back in the pool.
+  const shooAt = (x: number, z: number, reach: number): void => {
+    const gone = troop.shoo(x, z, reach);
+    if (gone.length === 0) return;
+    let back = 0;
+    for (const g of gone) {
+      shooed += 1;
+      score += 15;
+      fx.splash(g.x, player.y + 0.8, g.z, 0xffffff, 8);
+      fx.flash(g.x, player.y + 1.5, g.z, 0xfff0d0, 5);
+      if (g.pool >= 0) for (let k = 0; k < g.fruit; k += 1) { if (spring.pools[g.pool].fruit < MAX_FRUIT) { spring.addFruit(g.pool); back += 1; } }
+    }
+    sound.play('shoo');
+    bounce = 1;
+    hud.say(back > 0 ? `Shoo! The monkey drops ${back} yuzu back into the pool.` : 'Shoo! Off it goes, over the fence.', 2.5);
+  };
+
   // What is holding the next guest back, in a sentence.
   const hint = (): string => {
     let cold = 0;
@@ -138,6 +231,8 @@ function setup(kit: Kit): Game {
       if (spring.pools[i].fruit < spring.pools[bare].fruit) bare = i;
       if (spring.pools[i].leaves > spring.pools[leafy].leaves) leafy = i;
     }
+    if (troop.active() > 0) return 'A monkey is eating the floating yuzu. Rake at it or hurry into it to shoo it away.';
+    if (fire.level() < 0.3) return 'The hearth fire is low, so stones warm slowly. Rake up leaves and feed them to it.';
     if (spring.pools[cold].warmth < 0.6) return `Guests are waiting for warmer water. The ${world.pools[cold].name.toLowerCase()} needs warm stones.`;
     if (spring.pools[bare].fruit < 2) return `The ${world.pools[bare].name.toLowerCase()} could use some floating yuzu.`;
     if (spring.pools[leafy].leaves > 2) return `Leaves are floating in the ${world.pools[leafy].name.toLowerCase()}. Rake them out from the rim.`;
@@ -146,6 +241,7 @@ function setup(kit: Kit): Game {
   };
 
   const useWord = (input: InputState): string => (input.device === 'touch' ? 'Carry' : input.device === 'gamepad' ? 'X' : 'E');
+  const rakeWord = (input: InputState): string => (input.device === 'touch' ? 'Rake' : input.device === 'gamepad' ? 'right trigger' : 'F or left click');
 
   // What the Carry action would do here, and where.
   type Target = { kind: 'tree' | 'hearth' | 'pool' | 'none'; index: number };
@@ -156,8 +252,10 @@ function setup(kit: Kit): Game {
         if (Math.hypot(player.x - p.x, player.z - p.z) < p.r + REACH_POOL) return { kind: 'pool', index: i };
       }
     }
-    if (basket.length < CAPACITY) {
+    if (basket.length < CAPACITY || sack > 0) {
       if (Math.hypot(player.x - world.hearth.x, player.z - world.hearth.z) < REACH_HEARTH) return { kind: 'hearth', index: 0 };
+    }
+    if (basket.length < CAPACITY) {
       for (let i = 0; i < world.yuzu.length; i += 1) {
         const t = world.yuzu[i];
         if (Math.hypot(player.x - t.x, player.z - t.z) < REACH_TREE) return { kind: 'tree', index: i };
@@ -169,7 +267,11 @@ function setup(kit: Kit): Game {
   const describe = (t: Target, input: InputState): string => {
     const key = useWord(input);
     if (t.kind === 'pool') return `${key}: tip your basket into the ${world.pools[t.index].name.toLowerCase()}`;
-    if (t.kind === 'hearth') return spring.readyStones() > 0 ? `${key}: take a warm stone` : 'The stones are still warming';
+    if (t.kind === 'hearth') {
+      const stone = spring.readyStones() > 0 ? (fire.level() >= ROARING ? 'take a hot stone' : 'take a warm stone') : '';
+      if (sack > 0) return `${key}: feed ${sack} leaves to the fire${stone ? ` and ${stone}` : ''}`;
+      return stone ? `${key}: ${stone}` : 'The stones are still warming. Feed the fire to speed them up.';
+    }
     if (t.kind === 'tree') return spring.treeFruit(t.index) > 0 ? `${key}: pick a yuzu` : 'This tree is bare. Fruit grows back soon.';
     return '';
   };
@@ -181,32 +283,57 @@ function setup(kit: Kit): Game {
         sound.play('pick');
         const tr = world.yuzu[t.index];
         fx.splash(tr.x, world.height(tr.x, tr.z) + 2.2, tr.z, 0xa8d06a, 5);
+        fx.flash(tr.x, world.height(tr.x, tr.z) + 2.4, tr.z, 0xffd870, 3);
+        bounce = 1;
       } else sound.play('nope');
     } else if (t.kind === 'hearth') {
-      if (spring.takeStone()) {
+      const hy = world.height(world.hearth.x, world.hearth.z);
+      let did = false;
+      if (sack > 0) {
+        fire.feed(sack);
+        fed += sack;
+        score += sack;
+        sound.play('stoke');
+        fx.splash(world.hearth.x, hy + 1.0, world.hearth.z, 0xffb050, Math.min(16, 6 + sack));
+        fx.flash(world.hearth.x, hy + 1.6, world.hearth.z, 0xff9a3a, 14);
+        hud.say(fire.level() >= ROARING ? 'The fire roars. Stones from it now come out hot.' : 'The fire takes the leaves and burns brighter.', 2.5);
+        sack = 0;
+        sackFullSaid = false;
+        did = true;
+      }
+      if (basket.length < CAPACITY && spring.takeStone()) {
         basket.push('stone');
+        if (fire.level() >= ROARING) hotInBasket += 1;
         stonesCarried += 1;
         sound.play('stone');
-        fx.splash(world.hearth.x, world.height(world.hearth.x, world.hearth.z) + 0.6, world.hearth.z, 0xffa060, 6);
-      } else sound.play('nope');
+        fx.splash(world.hearth.x, hy + 0.6, world.hearth.z, 0xffa060, 6);
+        if (!did) fx.flash(world.hearth.x, hy + 1.2, world.hearth.z, 0xff7a2a, 4);
+        did = true;
+      }
+      if (did) bounce = 1;
+      else sound.play('nope');
     } else if (t.kind === 'pool') {
       const i = t.index;
       const site = world.pools[i];
       const keep: Carry[] = [];
       let fruit = 0;
       let stones = 0;
+      let hot = 0;
       for (const item of basket) {
-        if (item === 'stone') { spring.addStone(i); stones += 1; } else if (spring.pools[i].fruit < MAX_FRUIT) { spring.addFruit(i); fruit += 1; } else keep.push(item);
+        if (item === 'stone') { const h = hotInBasket > 0; if (h) { hotInBasket -= 1; hot += 1; } spring.addStone(i, h); stones += 1; } else if (spring.pools[i].fruit < MAX_FRUIT) { spring.addFruit(i); fruit += 1; } else keep.push(item);
       }
       basket = keep;
+      hotInBasket = 0;
       fruitFloated += fruit;
-      score += fruit * 5 + stones * 8;
+      stonesPlaced += stones;
+      score += fruit * 5 + stones * 8 + hot * 4;
+      if (fruit + stones > 0) bounce = 1;
       const ax = site.x + (player.x - site.x) * 0.7;
       const az = site.z + (player.z - site.z) * 0.7;
-      if (stones > 0) { sound.play('hiss'); fx.splash(site.cairnX, world.waterLevel + 0.6, site.cairnZ, 0xffffff, 14); }
-      if (fruit > 0) { sound.play('plop'); fx.splash(ax, world.waterLevel + 0.1, az, 0xbfeee6, 8); }
+      if (stones > 0) { sound.play('hiss'); fx.splash(site.cairnX, world.waterLevel + 0.6, site.cairnZ, 0xffffff, 14); fx.flash(site.cairnX, world.waterLevel + 1.2, site.cairnZ, 0xff8a3a, hot > 0 ? 10 : 6); }
+      if (fruit > 0) { sound.play('plop'); fx.splash(ax, world.waterLevel + 0.1, az, 0xbfeee6, 8); fx.flash(ax, world.waterLevel + 1, az, 0xffe08a, 4); }
       if (keep.length > 0) kit.hud.say('That pool has all the fruit it can hold. Try another.', 3);
-      else if (stones > 0 && fruit === 0) kit.hud.say(`The ${site.name.toLowerCase()} steams up.`, 2);
+      else if (stones > 0 && fruit === 0) kit.hud.say(hot > 0 ? `Hot stones: the ${site.name.toLowerCase()} steams right up.` : `The ${site.name.toLowerCase()} steams up.`, 2);
     } else {
       sound.play('nope');
     }
@@ -239,14 +366,20 @@ function setup(kit: Kit): Game {
     world.animate(dt, clock);
     herd.soaking(soaking);
     spring.pools.forEach((p, i) => { p.guests = soaking[i]; p.leaves = leaves.inPool(i); });
-    spring.update(dt, clock, playing ? cooling * (1 + day * 0.4) : 0);
+    spring.update(dt, clock, playing ? cooling * (1 + day * 0.4) : 0, fire.reheat());
+    fire.update(dt, clock, playing ? tune.burn * (1 + day * 0.5) : 0);
     herd.update(dt, clock, player.x, player.z, events);
+    troop.update(dt, clock, tune.stealEvery, monkeyEvents);
     leaves.update(dt, clock, 0.35 + Math.sin(clock * 0.2) * 0.25);
     fx.update(dt);
   };
 
   const finish = (): void => {
     phase = 'over';
+    fx.beacon(0, 0, 0, false);
+    fx.flurry(0);
+    sound.gale(0);
+    kit.hud.counter('wind', '', null);
     sound.play(won ? 'win' : 'lose');
     const results = [
       { label: 'Guests welcomed', value: `${herd.count()} of ${GOAL}` },
@@ -254,11 +387,38 @@ function setup(kit: Kit): Game {
       { label: 'Yuzu floated', value: String(fruitFloated) },
       { label: 'Warm stones carried', value: String(stonesCarried) },
       { label: 'Leaves raked', value: String(raked) },
+      { label: 'Monkeys shooed', value: `${shooed} (${stolen} yuzu lost)` },
     ];
     kit.end({ won, title: endTitle, reason: endReason, results });
   };
 
   const hud = kit.hud;
+
+  // The column of light over where the current lesson wants the keeper.
+  const placeBeacon = (): void => {
+    let x = 0;
+    let z = 0;
+    let show = lesson < LESSONS.length;
+    if (lesson === 0) {
+      let best = Infinity;
+      world.yuzu.forEach((t, i) => {
+        const d = Math.hypot(t.x - player.x, t.z - player.z);
+        if (spring.treeFruit(i) > 0 && d < best) { best = d; x = t.x; z = t.z; }
+      });
+      if (best === Infinity) show = false;
+    } else if (lesson === 1 || lesson === 3) {
+      let best = Infinity;
+      for (const p of world.pools) {
+        const d = Math.hypot(p.x - player.x, p.z - player.z);
+        if (d < best) { best = d; x = lesson === 3 ? p.cairnX : p.x; z = lesson === 3 ? p.cairnZ : p.z; }
+      }
+    } else if (lesson === 2 || lesson === 5) {
+      x = world.hearth.x;
+      z = world.hearth.z;
+      if (lesson === 5 && sack === 0) show = false;
+    } else show = false;
+    fx.beacon(x, z, Math.max(world.height(x, z), world.waterLevel), show);
+  };
   const tags: PoolTag[] = world.pools.map((p) => ({ x: p.x, y: 1.6, z: p.z, warmth: 0, fruit: 0, leaves: 0, guests: 0, near: false }));
 
   const game: Game = {
@@ -266,7 +426,29 @@ function setup(kit: Kit): Game {
     camera,
     start(options: RunOptions) {
       snow = options.season === 'snow';
-      cooling = COOLING * (snow ? 1.3 : 1);
+      tune = tuningFor(options.difficulty);
+      cooling = COOLING * tune.cooling * (snow ? 1.3 : 1);
+      sack = 0;
+      fed = 0;
+      hotInBasket = 0;
+      stonesPlaced = 0;
+      shooed = 0;
+      stolen = 0;
+      lesson = 0;
+      monkeyIn = 0;
+      monkeysOn = false;
+      windIn = 0;
+      windOn = false;
+      warnLeft = -1;
+      blowLeft = 0;
+      bigWind = false;
+      peaked = false;
+      bounce = 0;
+      sackFullSaid = false;
+      troop.reset();
+      fire.reset(0.55);
+      sound.gale(0);
+      hud.counter('wind', '', null);
       started = true;
       phase = 'play';
       phaseTime = 0;
@@ -304,13 +486,13 @@ function setup(kit: Kit): Game {
       placeCamera(0, true);
       hud.crosshair(false);
       hud.say(snow
-        ? 'First snow in the hills: the pools cool faster today. Keep them warm and welcome twelve guests.'
-        : 'Warm the pools, float some yuzu and rake the leaves. Twelve guests by dusk.', 6);
+        ? 'First snow in the hills: the pools cool faster today. Start by picking a yuzu from the glowing tree.'
+        : 'Twelve guests by dusk. Start by picking a yuzu from the glowing tree.', 6);
     },
     update(dt: number, input: InputState) {
       time += dt;
       if (phase === 'play') {
-        day = Math.min(1, time / DAY_SECONDS);
+        day = Math.min(1, time / tune.day);
         world.setDay(day);
 
         // Turn the camera, move relative to it.
@@ -322,6 +504,7 @@ function setup(kit: Kit): Game {
         hurryCharge = Math.min(1, hurryCharge + dt / HURRY_RECHARGE);
         if (input.pressed('dash') && hurryCharge >= 1 && amount > 0.1) { hurry = HURRY_TIME; hurryCharge = 0; sound.play('step'); fx.splash(player.x, player.y + 0.1, player.z, 0xe9dfc0, 5); }
         hurry = Math.max(0, hurry - dt);
+        if (hurry > 0) shooAt(player.x, player.z, HURRY_SHOO);
         const raking = input.held('primary');
         const speed = (hurry > 0 ? HURRY_SPEED : SPEED) * (raking ? 0.55 : 1);
         const tx = amount > 0.01 ? (wantX / Math.max(1, Math.hypot(wantX, wantZ))) * speed : 0;
@@ -361,8 +544,12 @@ function setup(kit: Kit): Game {
           if (caught > 0) {
             raked += caught;
             score += caught;
+            sack = Math.min(SACK, sack + caught);
             fx.splash(aheadX, player.y + 0.2, aheadZ, 0xe8a060, Math.min(6, caught + 1));
+            fx.flash(aheadX, player.y + 0.8, aheadZ, 0xffb060, 1.5 + Math.min(3, caught));
+            if (sack >= SACK && !sackFullSaid) { sackFullSaid = true; hud.say('Your leaf sack is full. Feed it to the hearth fire.', 3); }
           }
+          shooAt(aheadX, aheadZ, SHOO_REACH);
         }
         fx.ring.visible = raking;
         fx.ring.position.set(aheadX, Math.max(world.height(aheadX, aheadZ), world.waterLevel) + 0.06, aheadZ);
@@ -385,6 +572,70 @@ function setup(kit: Kit): Game {
           hud.say('A gust shakes the maples. Leaves are coming down.', 3);
         }
 
+        // Snow monkeys, from the third guest on.
+        const guests = herd.count();
+        if (!monkeysOn && (guests >= 3 || time > 85)) {
+          monkeysOn = true;
+          monkeyIn = 0;
+          hud.say('A snow monkey is coming down off the ridge for your yuzu. Rake at it or hurry into it to shoo it.', 5);
+          sound.play('warn');
+        }
+        if (monkeysOn) {
+          monkeyIn -= dt;
+          const cap = Math.min(tune.monkeyMax, guests >= 9 ? 3 : guests >= 6 ? 2 : 1);
+          if (monkeyIn <= 0) {
+            monkeyIn = tune.monkeyGap * (0.8 + Math.random() * 0.4) * (1 - day * 0.3);
+            if (troop.active() < cap) { troop.spawn(); sound.play('chatter'); }
+          }
+        }
+
+        // Cold winds off the peak, from the fifth guest on: warned, then they hit.
+        if (!windOn && (guests >= 5 || time > 150)) { windOn = true; windIn = 4; }
+        if (!peaked && guests >= 9) {
+          // The evening chill: the strongest wind of the day and the whole troop.
+          peaked = true;
+          bigWind = true;
+          warnLeft = tune.warn + 4;
+          windIn = tune.windGap;
+          troop.spawn();
+          sound.play('warn');
+          hud.say(`The evening chill is coming: the coldest wind of the day in ${Math.ceil(warnLeft)} s, and the monkeys are bold. Warm every pool now.`, 6);
+        }
+        if (windOn && warnLeft < 0) {
+          windIn -= dt;
+          if (windIn <= 0) {
+            warnLeft = tune.warn;
+            windIn = tune.windGap * (0.85 + Math.random() * 0.3);
+            sound.play('warn');
+            hud.say(`A cold wind is coming off the peak in ${Math.ceil(warnLeft)} s. A pool kept very warm loses only half.`, 4);
+          }
+        }
+        if (warnLeft >= 0) {
+          warnLeft -= dt;
+          hud.counter('wind', 'Cold wind', `in ${Math.max(0, Math.ceil(warnLeft))} s`);
+          sound.gale(0.15);
+          if (warnLeft < 0) {
+            const amount = tune.chill * (bigWind ? 1.25 : 1);
+            for (let i = 0; i < spring.pools.length; i += 1) {
+              spring.chill(i, amount);
+              const site = world.pools[i];
+              fx.flash(site.x, world.waterLevel + 1.5, site.z, 0x9cd0ff, 8);
+              fx.splash(site.x, world.waterLevel + 0.4, site.z, 0xe6f4ff, 10);
+            }
+            fire.chill(amount * 0.6);
+            leaves.spawn(8 + Math.floor(day * 8));
+            blowLeft = bigWind ? 10 : 7;
+            bigWind = false;
+            sound.play('chill');
+            hud.counter('wind', '', null);
+            hud.say('The cold wind hits. Get warm stones into the coldest pools.', 3.5);
+          }
+        }
+        blowLeft = Math.max(0, blowLeft - dt);
+        const gale = Math.min(1, blowLeft / 3);
+        fx.flurry(gale);
+        if (warnLeft < 0) sound.gale(gale);
+
         // Guests arrive while the spring is nice enough for one more.
         arriveIn -= dt;
         if (arriveIn <= 0) {
@@ -395,6 +646,7 @@ function setup(kit: Kit): Game {
             arriveIn = 10 + herd.count() * 1.0;
             waiting = 0;
             const n = herd.count();
+            fx.flash(world.gate.x, world.height(world.gate.x, world.gate.z) + 2, world.gate.z - 1, 0xffe0a0, 6);
             hud.say(n === 1 ? 'Your first guest pads in through the gate.' : n === GOAL ? 'Twelve guests. The spring is full.' : `Guest ${n} has arrived.`, 3);
           } else {
             arriveIn = 2;
@@ -406,6 +658,21 @@ function setup(kit: Kit): Game {
         // Warn once when the pools are getting cold, and again after they recover.
         if (!warnedCold && warmth() < 0.3) { warnedCold = true; hud.say('The pools are cooling fast. Fetch warm stones from the hearth.', 5); sound.play('nope'); }
         if (warnedCold && warmth() > 0.5) warnedCold = false;
+
+        // The opening lessons, done by doing.
+        const before = lesson;
+        if (lesson === 0 && (basket.includes('fruit') || fruitFloated > 0)) lesson = 1;
+        if (lesson === 1 && fruitFloated > 0) lesson = 2;
+        if (lesson === 2 && stonesCarried > 0) lesson = 3;
+        if (lesson === 3 && stonesPlaced > 0) lesson = 4;
+        if (lesson === 4 && (sack >= 5 || fed > 0)) lesson = 5;
+        if (lesson === 5 && fed > 0) lesson = 6;
+        if (lesson !== before) {
+          sound.play('lesson');
+          if (lesson < LESSONS.length) hud.say(lesson === 4 ? `Good. Now hold Rake (${rakeWord(input)}) to sweep up leaves into your sack.` : `Good. Next, ${LESSONS[lesson]}.`, 4);
+          else hud.say('You know every job now. Keep the spring warm, fruity and tidy, and welcome twelve guests by dusk.', 5);
+        }
+        placeBeacon();
 
         // Points for every guest soaking happily.
         for (let i = 0; i < spring.pools.length; i += 1) score += dt * soaking[i] * spring.comfort(i) * 0.6;
@@ -432,6 +699,10 @@ function setup(kit: Kit): Game {
         }
         placeCamera(dt, false);
       } else if (phase === 'sunset') {
+        fx.beacon(0, 0, 0, false);
+        fx.flurry(0);
+        sound.gale(0);
+        hud.counter('wind', '', null);
         // The day hurries on to dusk for the picture.
         phaseTime += dt;
         day = Math.min(1, day + dt * 0.4);
@@ -452,19 +723,25 @@ function setup(kit: Kit): Game {
       live(dt, phase === 'play');
       keeper.group.position.copy(player);
       keeper.group.rotation.y = facing;
+      bounce = Math.max(0, bounce - dt * 4);
+      const squash = Math.sin(bounce * Math.PI) * 0.12;
+      keeper.group.scale.set(1 + squash * 0.6, 1 - squash, 1 + squash * 0.6);
       keeper.pose(dt, walkAmount, phase === 'play' && input.held('primary'), clock);
       sound.update(dt, herd.count() / GOAL, Math.max(0, (day - 0.7) / 0.3), walkAmount);
 
       // Read-outs.
-      hud.objective(`Welcome capybaras before dusk: ${herd.count()} of ${GOAL}`);
+      hud.objective(lesson < LESSONS.length && phase === 'play'
+        ? `Welcome ${GOAL} capybaras: ${herd.count()} of ${GOAL}. Next: ${LESSONS[lesson]}`
+        : `Welcome capybaras before dusk: ${herd.count()} of ${GOAL}`);
       hud.meter('warmth', 'Spring warmth', warmth());
+      hud.meter('fire', 'Hearth fire', fire.level());
       hud.meter('cozy', 'Coziness', Math.min(1, niceness()));
       hud.meter('day', 'Daylight', 1 - day);
       hud.counter('guests', 'Guests', `${herd.count()} / ${GOAL}`);
       const fruit = basket.filter((b) => b === 'fruit').length;
       const stones = basket.length - fruit;
       hud.counter('basket', 'Basket', basket.length === 0 ? 'Empty' : [fruit > 0 ? `${fruit} yuzu` : '', stones > 0 ? `${stones} stone${stones > 1 ? 's' : ''}` : ''].filter((s) => s).join(', '));
-      hud.counter('score', 'Score', String(Math.floor(score)));
+      hud.counter('sack', 'Leaf sack', `${sack} / ${SACK}`);
       const near = target();
       tags.forEach((tag, i) => {
         const p = spring.pools[i];
@@ -474,7 +751,15 @@ function setup(kit: Kit): Game {
         tag.guests = p.guests;
         tag.near = near.kind === 'pool' && near.index === i;
       });
-      drawOverlay(hud.canvas, hud.layout(), { camera, pools: tags, photo: phase === 'photo' ? Math.min(1, phaseTime / 1.8) : phase === 'sunset' ? 0 : -1, reducedMotion: kit.reducedMotion });
+      troop.markers(monkeyTags);
+      drawOverlay(hud.canvas, hud.layout(), {
+        camera,
+        pools: tags,
+        photo: phase === 'photo' ? Math.min(1, phaseTime / 1.8) : phase === 'sunset' ? 0 : -1,
+        reducedMotion: kit.reducedMotion,
+        monkeys: phase === 'play' ? monkeyTags : [],
+        frost: phase === 'play' ? Math.max(Math.min(1, blowLeft / 4), warnLeft >= 0 ? 0.25 : 0) : 0,
+      });
     },
     idle(dt: number) {
       // Title and end screens: the spring stays alive behind the menu.
@@ -512,6 +797,20 @@ function setup(kit: Kit): Game {
           groundLeaves: leaves.ground(),
           poolFruit: spring.pools.reduce((n, p) => n + p.fruit, 0),
           poolLeaves: spring.pools.reduce((n, p) => n + p.leaves, 0),
+          hearthFire: Math.round(fire.level() * 100) / 100,
+          leafSack: sack,
+          leafSackSize: SACK,
+          hotStonesCarried: hotInBasket,
+          monkeys: troop.active(),
+          monkeysShooed: shooed,
+          yuzuStolen: stolen,
+          coldWindIn: warnLeft >= 0 ? Math.round(warnLeft * 10) / 10 : -1,
+          lesson,
+          dayLength: tune.day,
+          coldestPool: spring.pools.reduce((m, p, i) => (p.warmth < spring.pools[m].warmth ? i : m), 0),
+          barestPool: spring.pools.reduce((m, p, i) => (p.fruit < spring.pools[m].fruit ? i : m), 0),
+          leafiestPool: spring.pools.reduce((m, p, i) => (p.leaves > spring.pools[m].leaves ? i : m), 0),
+          coldestWarmth: Math.round(Math.min(...spring.pools.map((p) => p.warmth)) * 100) / 100,
         },
       };
     },
@@ -533,10 +832,11 @@ function setup(kit: Kit): Game {
 export const gameDefinition: GameDefinition = {
   title: 'Capybara Springs',
   tagline: 'A warm mountain spring, one autumn day, and as many capybaras as it can hold.',
-  briefing: 'Float yuzu in the pools, carry warm stones from the hearth and rake away the falling maple leaves. The nicer the spring, the more capybaras wander in. Welcome twelve before dusk, and keep the pools from going cold.',
+  briefing: 'Float yuzu in the pools, carry warm stones from the hearth and rake the falling maple leaves into the fire. The nicer the spring, the more capybaras wander in. Shoo the snow monkeys off the fruit, ride out the cold winds and welcome twelve before dusk.',
   theme: { accent: '#f29a4a', ink: '#fbf3e4', surface: '#1f2a2e' },
   actions: { use: 'Carry', primary: 'Rake', dash: 'Hurry' },
   options: [
+    { id: 'difficulty', label: 'Difficulty', choices: [{ id: 'steady', label: 'Steady' }, { id: 'gentle', label: 'Gentle' }, { id: 'brisk', label: 'Brisk' }] },
     { id: 'season', label: 'Season', choices: [{ id: 'autumn', label: 'Autumn' }, { id: 'snow', label: 'First snow' }] },
   ],
   setup,

@@ -3,12 +3,14 @@
 // and an effect for each thing the keeper does. All of it goes to kit.audio.out.
 import type { Kit } from '../platform/kit/types';
 
-export type SoundName = 'pick' | 'stone' | 'plop' | 'hiss' | 'rake' | 'squeak' | 'arrive' | 'nope' | 'shutter' | 'win' | 'lose' | 'step';
+export type SoundName = 'pick' | 'stone' | 'plop' | 'hiss' | 'rake' | 'squeak' | 'arrive' | 'nope' | 'shutter' | 'win' | 'lose' | 'step' | 'shoo' | 'chatter' | 'stoke' | 'chill' | 'warn' | 'lesson';
 
 export interface Sound {
   /** cozy: 0 to 1, how full the spring is. dusk: 0 to 1. */
   update(dt: number, cozy: number, dusk: number, walking: number): void;
   play(name: SoundName): void;
+  /** How hard the cold wind blows, 0 to 1. */
+  gale(level: number): void;
 }
 
 // A pentatonic scale over D, for the plucked melody.
@@ -120,12 +122,14 @@ export function createSound(kit: Kit): Sound {
   let stepIn = 0;
   let windPhase = 0;
   let step = 0;
+  let galeLevel = 0;
 
   return {
     update(dt, cozy, dusk, walking) {
       const now = ctx.currentTime;
       windPhase += dt;
-      windGain.gain.setTargetAtTime(0.03 + 0.03 * (0.5 + 0.5 * Math.sin(windPhase * 0.23)), now, 0.5);
+      windGain.gain.setTargetAtTime(0.03 + 0.03 * (0.5 + 0.5 * Math.sin(windPhase * 0.23)) + galeLevel * 0.16, now, 0.5);
+      windFilter.frequency.setTargetAtTime(400 + galeLevel * 900 + Math.sin(windPhase * 1.7) * galeLevel * 300, now, 0.3);
       streamFilter.frequency.setTargetAtTime(800 + Math.sin(windPhase * 0.7) * 200, now, 0.3);
       melodyIn -= dt;
       if (melodyIn <= 0) {
@@ -142,6 +146,7 @@ export function createSound(kit: Kit): Sound {
         if (stepIn <= 0) { stepIn = 0.33; burst('lowpass', 500, 0.5, 0.025, 0.005, 0.07, now); }
       }
     },
+    gale(level) { galeLevel = level; },
     play(name) {
       const t = ctx.currentTime + 0.01;
       switch (name) {
@@ -163,6 +168,30 @@ export function createSound(kit: Kit): Sound {
           [7, 4, 2, 0].forEach((n, i) => pluck(note(n - 12), t + i * 0.28, 0.08));
           break;
         case 'step': burst('lowpass', 500, 0.5, 0.03, 0.005, 0.07, t); break;
+        case 'shoo':
+          // A swish and an indignant monkey shriek running off.
+          burst('bandpass', 1200, 0.8, 0.12, 0.01, 0.25, t);
+          tone('sawtooth', 1400, 0.05, 0.01, 0.18, 2200, t + 0.06, 0.3);
+          tone('sawtooth', 1700, 0.04, 0.01, 0.16, 2600, t + 0.26, 0.3);
+          break;
+        case 'chatter':
+          for (let i = 0; i < 4; i += 1) tone('square', 1100 + Math.random() * 500, 0.025, 0.005, 0.05, 1500, t + i * 0.07, 0.2);
+          break;
+        case 'stoke':
+          burst('lowpass', 700, 0.6, 0.22, 0.05, 0.9, t);
+          burst('bandpass', 3500, 1.2, 0.05, 0.01, 0.5, t + 0.05);
+          tone('sine', 90, 0.15, 0.05, 0.6, 60, t, 0.2);
+          break;
+        case 'chill':
+          burst('highpass', 1800, 0.7, 0.2, 0.3, 1.6, t);
+          [12, 9, 7].forEach((n, i) => tone('sine', note(n), 0.05, 0.02, 0.9, note(n) * 0.98, t + i * 0.2, 0.7));
+          break;
+        case 'warn':
+          [9, 7].forEach((n, i) => pluck(note(n), t + i * 0.22, 0.08));
+          break;
+        case 'lesson':
+          [7, 12].forEach((n, i) => pluck(note(n), t + i * 0.09, 0.07));
+          break;
         default: break;
       }
     },

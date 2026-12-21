@@ -10,6 +10,12 @@ interface Spark { sprite: THREE.Sprite; material: THREE.SpriteMaterial; vx: numb
 export interface Fx {
   heart(x: number, y: number, z: number): void;
   splash(x: number, y: number, z: number, color: number, count: number): void;
+  /** A burst of coloured light at a point that fades in about half a second. */
+  flash(x: number, y: number, z: number, color: number, strength: number): void;
+  /** A soft column of light over the next thing to do, or hidden with visible false. */
+  beacon(x: number, z: number, y: number, visible: boolean): void;
+  /** Snow blowing over the valley on a cold wind, 0 to 1. */
+  flurry(amount: number): void;
   ring: THREE.Mesh;
   ringMaterial: THREE.MeshBasicMaterial;
   update(dt: number): void;
@@ -39,9 +45,59 @@ export function buildFx(kit: Kit, scene: THREE.Scene): Fx {
   const ring = new THREE.Mesh(new THREE.RingGeometry(0.85, 1, 48).rotateX(-Math.PI / 2), ringMaterial);
   scene.add(ring);
 
+  // Pooled lights for flashes, so the light count never changes.
+  const lights: Array<{ light: THREE.PointLight; age: number; peak: number }> = [];
+  for (let i = 0; i < 3; i += 1) {
+    const light = new THREE.PointLight(0xffffff, 0, 7, 1.5);
+    scene.add(light);
+    lights.push({ light, age: 1, peak: 0 });
+  }
+  let nextLight = 0;
+
+  // The guiding column.
+  const beamMaterial = new THREE.MeshBasicMaterial({ color: 0xffe9a8, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.85, 7, 20, 1, true).translate(0, 3.5, 0), beamMaterial);
+  beam.visible = false;
+  scene.add(beam);
+  const beamRing = new THREE.Mesh(new THREE.RingGeometry(1.0, 1.25, 40).rotateX(-Math.PI / 2), beamMaterial);
+  beam.add(beamRing);
+  let beamT = 0;
+
+  // Snow on the cold wind: points in a box round the valley.
+  const flakes = kit.quality === 'low' ? 300 : 700;
+  const snowArr = new Float32Array(flakes * 3);
+  for (let i = 0; i < flakes; i += 1) {
+    snowArr[i * 3] = (Math.random() - 0.5) * 50;
+    snowArr[i * 3 + 1] = Math.random() * 14;
+    snowArr[i * 3 + 2] = (Math.random() - 0.5) * 50;
+  }
+  const snowGeo = new THREE.BufferGeometry();
+  snowGeo.setAttribute('position', new THREE.BufferAttribute(snowArr, 3));
+  const snowMaterial = new THREE.PointsMaterial({ map: puffMap, color: 0xeef6ff, size: 0.35, transparent: true, opacity: 0, depthWrite: false });
+  const snow = new THREE.Points(snowGeo, snowMaterial);
+  snow.frustumCulled = false;
+  snow.visible = false;
+  scene.add(snow);
+  let snowAmount = 0;
+
   return {
     ring,
     ringMaterial,
+    flash(x, y, z, color, strength) {
+      const l = lights[nextLight];
+      nextLight = (nextLight + 1) % lights.length;
+      l.light.position.set(x, y, z);
+      l.light.color.set(color);
+      l.age = 0;
+      // Less motion asked for: the bursts of light stay, but gentler.
+      l.peak = kit.reducedMotion ? strength * 0.4 : strength;
+      l.light.intensity = strength;
+    },
+    beacon(x, z, y, visible) {
+      beam.visible = visible;
+      if (visible) beam.position.set(x, y, z);
+    },
+    flurry(amount) { snowAmount = amount; },
     heart(x, y, z) {
       const s = take();
       s.on = true;
@@ -77,6 +133,26 @@ export function buildFx(kit: Kit, scene: THREE.Scene): Fx {
       }
     },
     update(dt) {
+      for (const l of lights) {
+        if (l.age >= 1) continue;
+        l.age = Math.min(1, l.age + dt * 1.8);
+        l.light.intensity = l.peak * (1 - l.age) * (1 - l.age);
+      }
+      beamT += dt;
+      beamMaterial.opacity = 0.16 + Math.sin(beamT * 3.2) * 0.07;
+      beamRing.scale.setScalar(1 + (beamT % 1.2) * 0.5);
+      snowMaterial.opacity = Math.min(0.9, snowAmount * 0.9);
+      snow.visible = snowAmount > 0.01;
+      if (snow.visible) {
+        for (let i = 0; i < flakes; i += 1) {
+          snowArr[i * 3] += dt * (3.5 + Math.sin(i) * 1.2) * snowAmount;
+          snowArr[i * 3 + 1] -= dt * (1.2 + (i % 5) * 0.2);
+          snowArr[i * 3 + 2] += dt * Math.sin(beamT + i) * 0.6;
+          if (snowArr[i * 3 + 1] < -1) snowArr[i * 3 + 1] += 14;
+          if (snowArr[i * 3] > 25) snowArr[i * 3] -= 50;
+        }
+        snowGeo.attributes.position.needsUpdate = true;
+      }
       for (const s of sparks) {
         if (!s.on) continue;
         s.age += dt;
@@ -93,6 +169,9 @@ export function buildFx(kit: Kit, scene: THREE.Scene): Fx {
     },
     reset() {
       for (const s of sparks) { s.on = false; s.sprite.visible = false; }
+      for (const l of lights) { l.age = 1; l.light.intensity = 0; }
+      snowAmount = 0;
+      beam.visible = false;
     },
   };
 }
