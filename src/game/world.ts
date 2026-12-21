@@ -39,6 +39,10 @@ export interface World {
   animate(dt: number, time: number): void;
   /** Light colour of the sun now, for anything that wants to match it. */
   sun: THREE.DirectionalLight;
+  /** Tree crowns, as spheres, for the follow camera to keep out of. */
+  crowns: Array<{ x: number; y: number; z: number; r: number }>;
+  /** Switch terrain and vegetation detail and shadow resolution to a quality tier. */
+  setQuality(quality: 'low' | 'medium' | 'high'): void;
 }
 
 export const WATER_LEVEL = -0.12;
@@ -90,7 +94,8 @@ const DAY: Key[] = [
 
 export function buildWorld(kit: Kit, scene: THREE.Scene): World {
   const rand = makeRng(7);
-  const quality = kit.quality;
+  // Everything is built for the highest tier; setQuality then shows the share
+  // the current tier asks for, and can switch at any time from Settings.
   const rock = rockTexture(kit);
   const wood = woodTexture(kit);
 
@@ -132,8 +137,7 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
   scene.add(hemi);
   const sun = new THREE.DirectionalLight(0xfff1dc, 2.6);
   sun.castShadow = true;
-  const shadowSize = quality === 'high' ? 2048 : quality === 'medium' ? 1536 : 1024;
-  sun.shadow.mapSize.set(shadowSize, shadowSize);
+  sun.shadow.mapSize.set(2048, 2048);
   sun.shadow.camera.left = -30;
   sun.shadow.camera.right = 30;
   sun.shadow.camera.top = 30;
@@ -147,33 +151,41 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
 
   // ---- terrain ------------------------------------------------------------
   const size = 240;
-  const segs = quality === 'low' ? 150 : 220;
-  const ground = new THREE.PlaneGeometry(size, size, segs, segs).rotateX(-Math.PI / 2);
-  const pos = ground.attributes.position;
-  const colors = new Float32Array(pos.count * 3);
-  const c = new THREE.Color();
-  const grass = new THREE.Color(0x9fb06c);
-  const dryGrass = new THREE.Color(0xc5b77a);
-  const stone = new THREE.Color(0x8e8478);
-  const snow = new THREE.Color(0xf4f6fa);
-  const poolFloor = new THREE.Color(0x9fc9c0);
-  for (let i = 0; i < pos.count; i += 1) {
-    const x = pos.getX(i);
-    const z = pos.getZ(i);
-    const h = terrainHeight(x, z);
-    pos.setY(i, h);
-    const n = 0.5 + 0.5 * Math.sin(x * 0.5 + Math.cos(z * 0.4) * 2);
-    c.copy(grass).lerp(dryGrass, n * 0.55);
-    if (h > 4) c.lerp(stone, smooth(4, 14, h));
-    if (h > 26) c.lerp(snow, smooth(26, 36, h + Math.sin(x * 0.3) * 3));
-    if (h < -0.2) c.lerp(poolFloor, smooth(-0.2, -0.5, h));
-    colors[i * 3] = c.r;
-    colors[i * 3 + 1] = c.g;
-    colors[i * 3 + 2] = c.b;
-  }
-  ground.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  ground.computeVertexNormals();
-  const terrain = new THREE.Mesh(ground, new THREE.MeshStandardMaterial({ map: groundTexture(kit), vertexColors: true, roughness: 0.95 }));
+  const makeGround = (segs: number): THREE.BufferGeometry => {
+    const ground = new THREE.PlaneGeometry(size, size, segs, segs).rotateX(-Math.PI / 2);
+    const pos = ground.attributes.position;
+    const colors = new Float32Array(pos.count * 3);
+    const c = new THREE.Color();
+    const grass = new THREE.Color(0x9fb06c);
+    const dryGrass = new THREE.Color(0xc5b77a);
+    const stone = new THREE.Color(0x8e8478);
+    const snow = new THREE.Color(0xf4f6fa);
+    const poolFloor = new THREE.Color(0x9fc9c0);
+    for (let i = 0; i < pos.count; i += 1) {
+      const x = pos.getX(i);
+      const z = pos.getZ(i);
+      const h = terrainHeight(x, z);
+      pos.setY(i, h);
+      const n = 0.5 + 0.5 * Math.sin(x * 0.5 + Math.cos(z * 0.4) * 2);
+      c.copy(grass).lerp(dryGrass, n * 0.55);
+      if (h > 4) c.lerp(stone, smooth(4, 14, h));
+      if (h > 26) c.lerp(snow, smooth(26, 36, h + Math.sin(x * 0.3) * 3));
+      if (h < -0.2) c.lerp(poolFloor, smooth(-0.2, -0.5, h));
+      colors[i * 3] = c.r;
+      colors[i * 3 + 1] = c.g;
+      colors[i * 3 + 2] = c.b;
+    }
+    ground.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    ground.computeVertexNormals();
+    return ground;
+  };
+  const grounds = new Map<number, THREE.BufferGeometry>();
+  const groundFor = (segs: number): THREE.BufferGeometry => {
+    let g = grounds.get(segs);
+    if (!g) { g = makeGround(segs); grounds.set(segs, g); }
+    return g;
+  };
+  const terrain = new THREE.Mesh(groundFor(kit.quality === 'low' ? 150 : 220), new THREE.MeshStandardMaterial({ map: groundTexture(kit), vertexColors: true, roughness: 0.95 }));
   terrain.receiveShadow = true;
   scene.add(terrain);
 
@@ -184,8 +196,13 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
   {
     const p = rockGeo.attributes.position;
     const rr = makeRng(3);
+    // One factor per corner, shared by every face that meets there, so the
+    // stone stays closed instead of tearing into loose triangles.
+    const factors = new Map<string, number>();
     for (let i = 0; i < p.count; i += 1) {
-      const k = 0.85 + rr() * 0.3;
+      const key = `${p.getX(i).toFixed(4)},${p.getY(i).toFixed(4)},${p.getZ(i).toFixed(4)}`;
+      let k = factors.get(key);
+      if (k === undefined) { k = 0.85 + rr() * 0.3; factors.set(key, k); }
       p.setXYZ(i, p.getX(i) * k, p.getY(i) * k * 0.8, p.getZ(i) * k);
     }
     rockGeo.computeVertexNormals();
@@ -277,6 +294,7 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
 
   // Every crown sways a little in the breeze.
   const swaying: Array<{ mesh: THREE.Mesh; x: number; z: number; phase: number }> = [];
+  const crownSpheres: Array<{ x: number; y: number; z: number; r: number }> = [];
   const makeTree = (x: number, z: number, scale: number, crowns: THREE.MeshStandardMaterial[]): THREE.Group => {
     const g = new THREE.Group();
     const y = terrainHeight(x, z);
@@ -302,6 +320,7 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
     }
     scene.add(g);
     obstacles.push({ x, z, r: 0.45 * scale });
+    crownSpheres.push({ x, y: y + trunkH + 0.5 * scale, z, r: 2.3 * scale });
     return g;
   };
 
@@ -329,7 +348,8 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
   }
 
   // Pines on the slopes, instanced.
-  const pineCount = quality === 'low' ? 140 : quality === 'medium' ? 240 : 340;
+  const pineCount = 340;
+  const pinesUpTo: number[] = [];
   const pineGeo = new THREE.ConeGeometry(1, 3, 7).translate(0, 1.5, 0);
   const pines = new THREE.InstancedMesh(pineGeo, new THREE.MeshStandardMaterial({ color: 0x3f5f3c, roughness: 0.9, flatShading: true }), pineCount * 2);
   let pi = 0;
@@ -346,13 +366,15 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
       pines.setMatrixAt(pi, m4);
       pi += 1;
     }
+    pinesUpTo.push(pi);
   }
   pines.count = pi;
   pines.castShadow = true;
   scene.add(pines);
 
   // Grass tufts.
-  const tuftCount = quality === 'low' ? 300 : quality === 'medium' ? 700 : 1200;
+  const tuftCount = 1200;
+  const tuftsUpTo: number[] = [];
   const tufts = new THREE.InstancedMesh(new THREE.ConeGeometry(0.08, 0.5, 4).translate(0, 0.25, 0), new THREE.MeshStandardMaterial({ color: 0x8fa35a, roughness: 1 }), tuftCount);
   let ti = 0;
   for (let i = 0; i < tuftCount; i += 1) {
@@ -360,13 +382,14 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
     const z = (rand() - 0.5) * 50;
     let ok = true;
     for (const p of POOL_LIST) if (Math.hypot(x - p.x, z - p.z) < p.r + 0.8) ok = false;
-    if (!ok || Math.hypot(x - hearthX, z - hearthZ) < 2) continue;
+    if (!ok || Math.hypot(x - hearthX, z - hearthZ) < 2) { tuftsUpTo.push(ti); continue; }
     e.set((rand() - 0.5) * 0.5, rand() * 3, (rand() - 0.5) * 0.5);
     q.setFromEuler(e);
     const s = 0.6 + rand() * 0.9;
     m4.compose(new THREE.Vector3(x, terrainHeight(x, z), z), q, new THREE.Vector3(s, s, s));
     tufts.setMatrixAt(ti, m4);
     ti += 1;
+    tuftsUpTo.push(ti);
   }
   tufts.count = ti;
   tufts.receiveShadow = true;
@@ -449,7 +472,7 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
     for (const part of [base, pole, box, roof]) { part.castShadow = true; g.add(part); }
     scene.add(g);
     obstacles.push({ x, z, r: 0.45 });
-    if (i < (quality === 'low' ? 2 : 4)) {
+    if (i < 4) {
       const l = new THREE.PointLight(0xffb060, 0, 8, 1.8);
       l.position.set(x, y + 1.45, z);
       scene.add(l);
@@ -498,7 +521,7 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
 
   // ---- clouds: puffs merged into a few soft banks that drift round the sky --
   const puffs: THREE.BufferGeometry[] = [];
-  const cloudCount = quality === 'low' ? 6 : 10;
+  const cloudCount = 10;
   for (let c = 0; c < cloudCount; c += 1) {
     const a = (c / cloudCount) * Math.PI * 2 + rand() * 0.4;
     const d = 120 + rand() * 60;
@@ -572,13 +595,30 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
     }
     hearthLight.intensity = 5.5 + Math.sin(flicker * 9) * 0.6 + Math.sin(flicker * 23) * 0.4;
     lampMat.emissiveIntensity = dusk * 2.2;
-    for (const l of lanternLights) l.intensity = dusk * (5 + Math.sin(time * 7 + l.position.x) * 0.3);
+    for (const l of lanternLights) l.intensity = l.visible ? dusk * (5 + Math.sin(time * 7 + l.position.x) * 0.3) : 0;
     pools.forEach((p, i) => {
       rippleOffsets[i] += dt * 0.02;
     });
   };
 
+  const setQuality = (tier: 'low' | 'medium' | 'high'): void => {
+    terrain.geometry = groundFor(tier === 'low' ? 150 : 220);
+    const shadow = tier === 'high' ? 2048 : tier === 'medium' ? 1536 : 1024;
+    if (sun.shadow.mapSize.x !== shadow) {
+      sun.shadow.mapSize.set(shadow, shadow);
+      if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+    }
+    const pinesShown = tier === 'low' ? 140 : tier === 'medium' ? 240 : 340;
+    pines.count = pinesUpTo[Math.min(pinesUpTo.length, pinesShown) - 1] ?? 0;
+    const tuftsShown = tier === 'low' ? 300 : tier === 'medium' ? 700 : 1200;
+    tufts.count = tuftsUpTo[Math.min(tuftsUpTo.length, tuftsShown) - 1] ?? 0;
+    lanternLights.forEach((l, i) => { l.visible = i < (tier === 'low' ? 2 : 4); });
+  };
+  setQuality(kit.quality);
+
   return {
+    crowns: crownSpheres,
+    setQuality,
     height: terrainHeight,
     pools,
     yuzu,

@@ -72,9 +72,17 @@ Read [TEMPLATE_RULES.md](TEMPLATE_RULES.md) first. In short:
 ## Capybara Springs (the game in `src/game`)
 
 You look after a mountain hot spring for capybaras through one autumn day. The warmer, fruitier
-and tidier the spring, the more capybaras wander in. Nothing can go wrong: there is no way to
-lose. The day always ends at dusk with a picture of the spring. Welcome twelve and the day
-hurries on to that picture early.
+and tidier the spring, the more capybaras wander in. Every run ends with a picture of the
+spring at dusk. Welcome six guests by dusk for a good day (`won: true`); welcome twelve and the
+day hurries on to that picture early. Fewer than six at dusk is a quiet day (`won: false`). If
+the average warmth of the pools stays below 0.15 for 15 s, the guests go home and the day ends
+early, lost, with a picture of the empty spring. A Going cold counter counts those 15 s down,
+and one warm stone usually lifts the average back over the line. A keeper who does nothing
+loses this way in 80 to 91 s of game time (measured below).
+
+The creator's description says "Nothing can go wrong". The request's rules require a run that
+can be lost, and where the description and the rules disagree the rules hold, so this revision
+adds the cold-spring loss and the six-guest bar at dusk. The picture is taken either way.
 
 **Actions** (each one is used):
 
@@ -126,9 +134,9 @@ hurries on to that picture early.
 
 | Pace | Day length | Cooling | Monkey steals every | Monkeys at once | Wind chill | Wind every | Warning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Calm (default, id `steady`) | 380 s | x1.0 | 3.8 s | up to 2 | 0.16 | ~70 s | 11 s |
-| Slow (id `gentle`) | 420 s | x0.88 | 5.5 s | up to 2 | 0.10 | ~85 s | 14 s |
-| Quick (id `brisk`) | 340 s | x1.18 | 2.7 s | up to 3 | 0.22 | ~58 s | 8 s |
+| Slow (default, id `gentle`) | 420 s | x0.88 | 5.5 s | up to 2 | 0.10 | ~85 s | 14 s |
+| Usual (id `steady`) | 380 s | x1.0 | 3.8 s | up to 2 | 0.16 | ~70 s | 11 s |
+| Fast (id `brisk`) | 340 s | x1.18 | 2.7 s | up to 3 | 0.22 | ~58 s | 8 s |
 
 The Season option is separate. First snow cools the pools 1.3 times as fast and brings more
 leaves.
@@ -197,7 +205,7 @@ Rules simulation (final source):
 
 | Run | Result |
 | --- | --- |
-| Idle keeper, Calm | ended at dusk (6:22): "A cozy spring at dusk", 5 guests, `won: true` |
+| Idle keeper, Calm (before revision 4) | ended at dusk (6:22) with `won: true`; since revision 4 an idle keeper loses to the cold in under 100 s |
 | Scripted keeper, Calm | full spring at 3:02 and 3:16 in two runs, and 11 guests at dusk ("A lively spring at dusk") in a third |
 | Scripted keeper, Slow | full spring at 3:02 and 3:36 |
 | Scripted keeper, Quick, First snow | full spring at 3:12 to 4:06 in some runs, and 11 guests at dusk in others |
@@ -256,7 +264,7 @@ The kit's screens and CSS are protected.
 Findings fixed in this stage (`file:line` at the time of the fix):
 1. HIGH, fit with the brief. The creator says "Nothing can go wrong", but the run could be lost
    when every pool went cold (`src/game/index.ts`, the `warmth() <= 0.001` branch). It was
-   removed. Dusk now always ends on the picture, with `won: true`.
+   removed. (Revision 4 reversed this: the request requires a run that can be lost.)
 2. HIGH, layout. At 320 wide the third Difficulty segment ("Brisk") was cut off by 59 px
    (probe). The option is now Pace (Calm, Slow, Quick) (`src/game/index.ts`, `options`).
 3. MEDIUM, writing. There were 72 words of prose on the first screen (bar 60). The tagline and
@@ -281,3 +289,31 @@ Remaining limitations:
   `InputState` as keyboard and touch.
 - The publisher rebuilds from `src/game` with its own platform files, so its build of the game
   uses its own `index.html`.
+
+## Revision 4: review findings and how they were checked
+
+All commands were run on this machine. Browser checks used Playwright 1.66 with headless
+Chromium (SwiftShader WebGL) against a scratch copy of the build under `test/scratch/` (not
+committed). Its entry wraps the game to step it at a fixed 0.05 s, faster than real time when
+asked, and to read the phase. The scratch copy alone has a switch that stops pool cooling,
+used to reach dusk with guests.
+
+| Finding | Change | Check and result |
+| --- | --- | --- |
+| Run cannot be lost | A cold-spring loss (average warmth under 0.15 for 15 s, with a Going cold counter), and fewer than 6 guests at dusk is `won: false`. Briefing, objective and page description updated | Idle player, no input: lost ("The spring went cold") at 90.8 s game time on Slow (390x844), 83.3 s on Usual (844x390), 80.3 s on Fast (1280x720) |
+| Dusk picture cropped and fleeting | The camera is fitted to the pool rims inside the frame's window for the current layout, settles 1.6 s, then the shutter fires and the still picture is held 4.6 s with the read-outs and notices put away. The scene stays frozen behind the result screen and no game overlay is drawn after the end | 390x844 and 844x390 screenshots show all three pools inside the frame and above the caption; camera position unchanged over 2.5 s behind the results at all three sizes |
+| Cold label covered at 390 px | "Cold" moved inside a taller tag; every label reserves its whole box and is left out for that frame if there is no clear place | Overlap is ruled out by construction (`settle` returns null rather than overlapping). Not re-run as a 72-angle sweep |
+| Carry tips basket near the west yuzu tree | A tree with fruit in reach comes before a pool while the basket has room | Code path reviewed. Not driven in the browser |
+| Pace labels misordered | Slow, Usual, Fast, easiest first (Slow is the default), short enough for 320 px | Earlier labels (Relaxed, Steady, Brisk) clicked by name in the runs above; renamed after the design probe found Brisk cut off at 320 px |
+| First lesson target off screen | An arrow chip at the edge of the free area names the place and the action ("Yuzu tree: press E") while the lesson target is out of view | 390x844 at 1.5 s shows the chip pointing left to the tree |
+| Torn rocks | One deformation factor per shared corner of the dodecahedron | Screenshots show closed rim stones |
+| Quality setting ignored after boot | `world.setQuality`, `fx.setQuality` and `spring.setQuality` are applied whenever `kit.quality` changes; the leaf capacity no longer depends on it | Settings > Low on the title: terrain 48,841 to 22,801 vertices and shadow map 2048 to 1024 straight away, and still after Play |
+| Title orbit with reduced motion | The title camera holds its angle when `kit.reducedMotion` is set | Camera at (0, 9, 20) before and after 4 s with reduced motion |
+| Monkey "stealing" with no fruit | Monkey tags say coming, at the pool, looking for yuzu, or stealing (only for 2.5 s after a real theft); the hint matches | Code path reviewed. Not driven in the browser |
+| Results count walkers as soaking | The reason says "after welcoming N capybaras" and gives the soaking count separately; the full-spring ending waits up to 10 s for arrivals to reach a pool | Result lines "Guests welcomed 8 of 12" and "Soaking in the picture 7" seen together in one run |
+| Camera behind the yuzu tree | The follow camera tests the line to the keeper against tree crowns, rises over a crown first, and comes in front only if that is not enough | Reported route (left 1.4 s, Carry, forward 0.7 s) at 390x844: keeper and basket fully visible |
+
+Also run: `npx tsc --noEmit -p .` (no errors), `npm run check` (source clean), `npm run build`.
+None of the harness runs made a network request or logged a console error. Not done in this
+revision: a full won-at-dusk run in the browser (the dusk runs with cooling switched off still
+ended cold from the winds), controller input, and frame-rate measurement on real GPU hardware.

@@ -25,7 +25,14 @@ interface Monkey {
   stolen: number;
   phase: number;
   hop: number;
+  /** Seconds left of the moment it is seen making off with a yuzu. */
+  thief: number;
 }
+
+/** What a monkey is doing, as the overlay names it: on its way, at a pool with
+ * fruit in it, at a pool with nothing to take, or caught taking a yuzu. */
+export type MonkeyState = 'coming' | 'watching' | 'waiting' | 'stealing';
+export interface MonkeyMark { x: number; y: number; z: number; state: MonkeyState }
 
 export interface MonkeyEvents {
   /** The pool with the most fruit, or -1 when no pool has any. */
@@ -43,8 +50,10 @@ export interface Troop {
   shoo(x: number, z: number, reach: number): Array<{ x: number; z: number; pool: number; fruit: number }>;
   reset(): void;
   update(dt: number, time: number, stealEvery: number, events: MonkeyEvents): void;
-  /** Where the monkeys that are a nuisance are, for the overlay. */
-  markers(out: Array<{ x: number; y: number; z: number; stealing: boolean }>): void;
+  /** Where the monkeys that are a nuisance are and what they are doing, for the overlay. */
+  markers(out: MonkeyMark[], fruitAt: (pool: number) => number): void;
+  /** Monkeys caught taking a yuzu just now. */
+  thieves(): number;
 }
 
 const MAX = 4;
@@ -108,7 +117,7 @@ export function buildTroop(kit: Kit, scene: THREE.Scene, world: World): Troop {
     group.scale.setScalar(0.9 + n * 0.05);
     group.visible = false;
     scene.add(group);
-    troop.push({ group, body, arms, legs, loot, mode: 'off', x: 0, z: 0, y: 0, heading: 0, tx: 0, tz: 0, pool: -1, timer: 0, stolen: 0, phase: n, hop: 0 });
+    troop.push({ group, body, arms, legs, loot, mode: 'off', x: 0, z: 0, y: 0, heading: 0, tx: 0, tz: 0, pool: -1, timer: 0, stolen: 0, phase: n, hop: 0, thief: 0 });
   }
 
   // The rim point of pool i nearest to (x, z).
@@ -149,6 +158,7 @@ export function buildTroop(kit: Kit, scene: THREE.Scene, world: World): Troop {
       m.stolen = 0;
       m.timer = 0;
       m.hop = 0;
+      m.thief = 0;
       m.loot.visible = false;
       m.group.visible = true;
     },
@@ -160,6 +170,7 @@ export function buildTroop(kit: Kit, scene: THREE.Scene, world: World): Troop {
         out.push({ x: m.x, z: m.z, pool: m.pool, fruit: m.stolen });
         m.mode = 'flee';
         m.stolen = 0;
+        m.thief = 0;
         m.loot.visible = false;
         m.hop = 1;
         // Bolt directly away from the keeper, then over the fence.
@@ -175,14 +186,24 @@ export function buildTroop(kit: Kit, scene: THREE.Scene, world: World): Troop {
     reset() {
       for (const m of troop) { m.mode = 'off'; m.group.visible = false; }
     },
-    markers(out) {
+    markers(out, fruitAt) {
       out.length = 0;
-      for (const m of troop) if (m.mode === 'come' || m.mode === 'steal') out.push({ x: m.x, y: m.y + 1.6, z: m.z, stealing: m.mode === 'steal' });
+      for (const m of troop) {
+        if (m.mode !== 'come' && m.mode !== 'steal') continue;
+        const state: MonkeyState = m.mode === 'come' ? 'coming' : m.thief > 0 ? 'stealing' : m.pool >= 0 && fruitAt(m.pool) > 0 ? 'watching' : 'waiting';
+        out.push({ x: m.x, y: m.y + 1.6, z: m.z, state });
+      }
+    },
+    thieves() {
+      let n = 0;
+      for (const m of troop) if (m.mode === 'steal' && m.thief > 0) n += 1;
+      return n;
     },
     update(dt, time, stealEvery, ev) {
       for (const m of troop) {
         if (m.mode === 'off') continue;
         m.phase += dt;
+        m.thief = Math.max(0, m.thief - dt);
         if (m.mode === 'come') {
           if (m.pool < 0 || m.timer <= 0) {
             const p = ev.fruitiest();
@@ -201,6 +222,7 @@ export function buildTroop(kit: Kit, scene: THREE.Scene, world: World): Troop {
             if (m.stolen < 2 && ev.steal(m.pool)) {
               m.stolen += 1;
               m.loot.visible = true;
+              m.thief = 2.5;
               ev.stole(m.x, m.y + 1, m.z);
               m.hop = 0.6;
               m.timer = stealEvery;

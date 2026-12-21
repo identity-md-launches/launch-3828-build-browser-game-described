@@ -22,13 +22,16 @@ export interface Fx {
   ringMaterial: THREE.MeshBasicMaterial;
   update(dt: number): void;
   reset(): void;
+  /** Show the share of sparks, snow and fireflies a quality tier asks for. */
+  setQuality(quality: 'low' | 'medium' | 'high'): void;
 }
 
 export function buildFx(kit: Kit, scene: THREE.Scene): Fx {
   const heartMap = heartTexture(kit);
   const puffMap = puffTexture(kit);
   const sparks: Spark[] = [];
-  const total = kit.quality === 'low' ? 50 : 90;
+  const total = 90;
+  let inUse = kit.quality === 'low' ? 50 : total;
   for (let i = 0; i < total; i += 1) {
     const material = new THREE.SpriteMaterial({ map: puffMap, color: 0xffffff, transparent: true, depthWrite: false, opacity: 0 });
     const sprite = new THREE.Sprite(material);
@@ -39,7 +42,7 @@ export function buildFx(kit: Kit, scene: THREE.Scene): Fx {
   let next = 0;
   const take = (): Spark => {
     const s = sparks[next];
-    next = (next + 1) % sparks.length;
+    next = (next + 1) % inUse;
     return s;
   };
 
@@ -66,7 +69,7 @@ export function buildFx(kit: Kit, scene: THREE.Scene): Fx {
   let beamT = 0;
 
   // Snow on the cold wind: points in a box round the valley.
-  const flakes = kit.quality === 'low' ? 300 : 700;
+  const flakes = 700;
   const snowArr = new Float32Array(flakes * 3);
   for (let i = 0; i < flakes; i += 1) {
     snowArr[i * 3] = (Math.random() - 0.5) * 50;
@@ -83,7 +86,7 @@ export function buildFx(kit: Kit, scene: THREE.Scene): Fx {
   let snowAmount = 0;
 
   // Fireflies at dusk: soft additive points that drift and blink round the valley.
-  const flies = kit.quality === 'low' ? 36 : 90;
+  const flies = 90;
   const flyArr = new Float32Array(flies * 3);
   const flyHome = new Float32Array(flies * 3);
   for (let i = 0; i < flies; i += 1) {
@@ -104,7 +107,17 @@ export function buildFx(kit: Kit, scene: THREE.Scene): Fx {
   let duskAmount = 0;
   let flyT = 0;
 
+  const setQuality = (tier: 'low' | 'medium' | 'high'): void => {
+    const low = tier === 'low';
+    inUse = low ? 50 : total;
+    if (next >= inUse) next = 0;
+    snowGeo.setDrawRange(0, low ? 300 : flakes);
+    flyGeo.setDrawRange(0, low ? 36 : flies);
+  };
+  setQuality(kit.quality);
+
   return {
+    setQuality,
     ring,
     ringMaterial,
     flash(x, y, z, color, strength) {

@@ -2,10 +2,12 @@
 //
 // Pick yuzu and float them in the pools, carry warm stones from the hearth
 // to the rims, and rake away the maple leaves that drift in. The nicer the
-// spring, the more capybaras wander in. Nothing can go wrong: every run ends
-// at dusk with a picture of the spring. Welcome twelve and the day hurries on
-// to that picture early, with a full spring in it. A keeper who does nothing
-// gets a quiet, empty picture at dusk.
+// spring, the more capybaras wander in. Every run ends with a picture of the
+// spring at dusk. Welcome six guests by dusk for a good day, or twelve and the
+// day hurries on to that picture early, with a full spring in it. Let every
+// pool go cold and the guests go home: the day is lost, and ends early with a
+// picture of an empty spring. A keeper who does nothing loses that way in
+// under two minutes.
 //
 // Stage two adds what pushes back: snow monkeys that come down off the ridge
 // to steal floating fruit (shoo them with the rake or a hurried rush), cold
@@ -28,7 +30,7 @@ import { buildFire, ROARING } from './fire';
 import { buildFx } from './fx';
 import { buildKeeper, type Carry } from './keeper';
 import { buildLeaves } from './leaves';
-import { buildTroop, type MonkeyEvents } from './macaques';
+import { buildTroop, type MonkeyEvents, type MonkeyMark } from './macaques';
 import { clearOverlay, drawOverlay, type PoolTag } from './overlay';
 import { buildSpring, MAX_FRUIT } from './spring';
 import { buildWorld } from './world';
@@ -36,6 +38,15 @@ import { buildWorld } from './world';
 type Phase = 'play' | 'sunset' | 'photo' | 'over';
 
 const GOAL = 12;
+/** Guests by dusk that make the day a good one. */
+const ENOUGH = 6;
+/** Below this average warmth the spring is going cold... */
+const COLD_LINE = 0.15;
+/** ...and after this many seconds of it the guests give up and go home. */
+const COLD_GRACE = 15;
+/** How long the finished picture is held before the results. */
+const PHOTO_SETTLE = 1.6;
+const PHOTO_HOLD = 4.6;
 const CAPACITY = 4;
 const SPEED = 4.3;
 const HURRY_SPEED = 7.5;
@@ -153,7 +164,16 @@ function setup(kit: Kit): Game {
   let peaked = false;
   let bounce = 0;
   let sackFullSaid = false;
-  const monkeyTags: Array<{ x: number; y: number; z: number; stealing: boolean }> = [];
+  const monkeyTags: MonkeyMark[] = [];
+  let coldFor = 0;
+  let wentCold = false;
+  let camDist = 8.5;
+  let camLift = 0;
+  let quality = kit.quality;
+  let guideX = 0;
+  let guideZ = 0;
+  let guideOn = false;
+  let guideName = '';
 
   const niceness = (): number => {
     let sum = 0;
@@ -232,7 +252,9 @@ function setup(kit: Kit): Game {
       if (spring.pools[i].fruit < spring.pools[bare].fruit) bare = i;
       if (spring.pools[i].leaves > spring.pools[leafy].leaves) leafy = i;
     }
-    if (troop.active() > 0) return 'A monkey is eating the floating yuzu. Rake at it or hurry into it to shoo it away.';
+    const fruitIn = spring.pools.reduce((n, p) => n + p.fruit, 0);
+    if (troop.thieves() > 0) return 'A monkey is stealing the floating yuzu. Rake at it or hurry into it to shoo it away.';
+    if (troop.active() > 0 && fruitIn > 0) return 'A monkey is after the floating yuzu. Rake at it or hurry into it to shoo it away.';
     if (fire.level() < 0.3) return 'The hearth fire is low, so stones warm slowly. Rake up leaves and feed them to it.';
     if (spring.pools[cold].warmth < 0.6) return `Guests are waiting for warmer water. The ${world.pools[cold].name.toLowerCase()} needs warm stones.`;
     if (spring.pools[bare].fruit < 2) return `The ${world.pools[bare].name.toLowerCase()} could use some floating yuzu.`;
@@ -247,6 +269,14 @@ function setup(kit: Kit): Game {
   // What the Carry action would do here, and where.
   type Target = { kind: 'tree' | 'hearth' | 'pool' | 'none'; index: number };
   const target = (): Target => {
+    // A tree with fruit in reach comes first while the basket has room, so a
+    // keeper filling the basket under a tree near a pool keeps picking.
+    if (basket.length < CAPACITY) {
+      for (let i = 0; i < world.yuzu.length; i += 1) {
+        const t = world.yuzu[i];
+        if (spring.treeFruit(i) > 0 && Math.hypot(player.x - t.x, player.z - t.z) < REACH_TREE) return { kind: 'tree', index: i };
+      }
+    }
     if (basket.length > 0) {
       for (let i = 0; i < world.pools.length; i += 1) {
         const p = world.pools[i];
@@ -343,22 +373,159 @@ function setup(kit: Kit): Game {
 
   // ---- camera ---------------------------------------------------------------
   const scenic = { pos: new THREE.Vector3(15, 9.5, 21), at: new THREE.Vector3(-1, 0.2, -2) };
+  const ray = new THREE.Vector3();
+  const toCrown = new THREE.Vector3();
+  // How far the camera can sit behind the focus before a tree crown is in the way.
+  const clearDistance = (pitch: number, yaw: number, want: number): number => {
+    ray.set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
+    let best = want;
+    for (const c of world.crowns) {
+      toCrown.set(focus.x - c.x, focus.y - c.y, focus.z - c.z);
+      const b = toCrown.dot(ray);
+      const cc = toCrown.lengthSq() - c.r * c.r;
+      if (cc < 0) continue; // the keeper is under this crown: no distance helps
+      const disc = b * b - cc;
+      if (disc <= 0) continue;
+      const hit = -b - Math.sqrt(disc);
+      if (hit > 0 && hit < best + 0.5) best = Math.min(best, hit - 0.5);
+    }
+    return Math.max(2.2, best);
+  };
   const placeCamera = (dt: number, snap: boolean): void => {
     focus.lerp(look.set(player.x, player.y + 1.3, player.z), snap ? 1 : Math.min(1, dt * 8));
-    const distance = 8.5;
-    const flat = Math.cos(camPitch) * distance;
-    camPos.set(focus.x + Math.sin(camYaw) * flat, focus.y + Math.sin(camPitch) * distance, focus.z + Math.cos(camYaw) * flat);
+    // A tree crown between the camera and the keeper: first rise over it,
+    // and only if that is not enough come in front of it. Move out of the way
+    // quickly and ease back once it is clear.
+    let wantLift = 0;
+    let want = clearDistance(camPitch, camYaw, 8.5);
+    if (want < 6.5) {
+      let bestLift = 0;
+      let bestDist = want;
+      for (let lift = 0.15; lift <= 0.9 && bestDist < 6.5; lift += 0.15) {
+        const d = clearDistance(Math.min(1.4, camPitch + lift), camYaw, 8.5);
+        if (d > bestDist + 0.3) { bestDist = d; bestLift = lift; }
+      }
+      wantLift = bestLift;
+      want = bestDist;
+    }
+    const ease = (from: number, to: number, closer: boolean): number => from + (to - from) * Math.min(1, dt * (closer ? 10 : 2.5));
+    camLift = snap ? wantLift : ease(camLift, wantLift, wantLift > camLift);
+    const pitch = Math.min(1.4, camPitch + camLift);
+    const allowed = clearDistance(pitch, camYaw, 8.5);
+    camDist = snap ? allowed : ease(camDist, allowed, allowed < camDist);
+    const distance = camDist;
+    const flat = Math.cos(pitch) * distance;
+    camPos.set(focus.x + Math.sin(camYaw) * flat, focus.y + Math.sin(pitch) * distance, focus.z + Math.cos(camYaw) * flat);
     const floor = world.height(camPos.x, camPos.z) + 0.7;
     if (camPos.y < floor) camPos.y = floor;
     if (camPos.y < world.waterLevel + 0.7) camPos.y = world.waterLevel + 0.7;
     camera.position.copy(camPos);
     camera.lookAt(focus);
   };
+  // The picture is fitted to the three pools for the view it is taken in: from
+  // the south-east in a wide view, from the east and higher on an upright
+  // phone, where the pools are stacked down the frame, and pulled back until
+  // every rim sits inside the frame with room for the caption below.
+  const fitCam = new THREE.PerspectiveCamera(55, 1, 0.1, 900);
+  const rim: THREE.Vector3[] = [];
+  for (const p of world.pools) for (let k = 0; k < 8; k += 1) rim.push(new THREE.Vector3(p.x + Math.cos((k / 8) * Math.PI * 2) * (p.r + 0.6), world.waterLevel + 0.4, p.z + Math.sin((k / 8) * Math.PI * 2) * (p.r + 0.6)));
+  const fitDir = new THREE.Vector3();
+  // Turn from the pools to the centre of the picture's window, which is not
+  // the centre of the screen when the kit keeps room at one edge.
+  const aim = { x: 0, y: 0 };
+  const aimAt = (cam: THREE.PerspectiveCamera, at: THREE.Vector3): void => {
+    cam.lookAt(at);
+    cam.rotateY(aim.x);
+    cam.rotateX(aim.y);
+  };
+  const ndc = new THREE.Vector3();
+  const fitScenic = (): void => {
+    const upright = camera.aspect < 0.85;
+    const fov = upright ? 66 : 55;
+    if (camera.fov !== fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
+    fitCam.fov = fov;
+    fitCam.aspect = camera.aspect;
+    fitCam.updateProjectionMatrix();
+    scenic.at.set(-0.3, 0, -2.4);
+    fitDir.set(upright ? 1 : 0.6, upright ? 1.25 : 0.38, upright ? 0.42 : 0.86).normalize();
+    // The window of the picture: inside the cream frame drawn in the free
+    // area (see overlay.ts), and above the caption on its lower edge.
+    const lay = kit.hud.layout();
+    const margin = lay.shape === 'upright' ? 8 : 12;
+    const W = Math.max(1, lay.width);
+    const H = Math.max(1, lay.height);
+    const left = (2 * (lay.free.left + margin + 30)) / W - 1;
+    const right = (2 * (lay.free.right - margin - 30)) / W - 1;
+    const top = 1 - (2 * (lay.free.top + margin + 30)) / H;
+    const bottom = 1 - (2 * (lay.free.bottom - margin - 24 - 46)) / H;
+    const lim = { l: Math.min(-0.2, left), r: Math.max(0.2, right), t: Math.max(0.2, top), b: Math.min(-0.1, bottom) };
+    const half = Math.tan(THREE.MathUtils.degToRad(fov / 2));
+    aim.x = Math.atan(((lim.l + lim.r) / 2) * half * camera.aspect);
+    aim.y = -Math.atan(((lim.t + lim.b) / 2) * half);
+    let near = 8;
+    let far = 120;
+    for (let it = 0; it < 18; it += 1) {
+      const d = (near + far) / 2;
+      fitCam.position.copy(scenic.at).addScaledVector(fitDir, d);
+      aimAt(fitCam, scenic.at);
+      fitCam.updateMatrixWorld();
+      let fits = true;
+      for (const r of rim) {
+        ndc.copy(r).project(fitCam);
+        if (ndc.x < lim.l || ndc.x > lim.r || ndc.y < lim.b || ndc.y > lim.t) { fits = false; break; }
+      }
+      if (fits) far = d; else near = d;
+    }
+    scenic.pos.copy(scenic.at).addScaledVector(fitDir, far);
+    const floor = Math.max(world.height(scenic.pos.x, scenic.pos.z), world.waterLevel) + 1.5;
+    if (scenic.pos.y < floor) scenic.pos.y = floor;
+  };
   const placeScenic = (dt: number, k: number): void => {
+    fitScenic();
     camPos.copy(camera.position).lerp(scenic.pos, Math.min(1, dt * 1.5 * k));
     camera.position.copy(camPos);
     focus.lerp(scenic.at, Math.min(1, dt * 1.5 * k));
-    camera.lookAt(focus);
+    aimAt(camera, focus);
+  };
+  const snapScenic = (): void => {
+    fitScenic();
+    camera.position.copy(scenic.pos);
+    focus.copy(scenic.at);
+    aimAt(camera, focus);
+  };
+  // The kit's read-outs and notices are put away for the picture.
+  const clearReadouts = (): void => {
+    hud.objective('');
+    for (const id of ['warmth', 'fire', 'cozy', 'day']) hud.meter(id, '', null);
+    for (const id of ['guests', 'basket', 'sack', 'wind', 'cold']) hud.counter(id, '', null);
+    hud.say('');
+  };
+  const soakingNow = (): number => soaking.reduce((n, k) => n + k, 0);
+  // The words of the end, written when the shutter fires, from what is in the picture.
+  const writeEnd = (): void => {
+    const n = herd.count();
+    const inWater = soakingNow();
+    const welcomed = `${n} capybara${n === 1 ? '' : 's'}`;
+    const soak = inWater === n ? '' : ` ${inWater} ${inWater === 1 ? 'is' : 'are'} soaking in the picture.`;
+    if (wentCold) {
+      won = false;
+      endTitle = 'The spring went cold';
+      endReason = `Every pool went cold, so the guests went home. You welcomed ${welcomed} before it did.`;
+    } else if (n >= GOAL) {
+      won = true;
+      endTitle = 'A full spring at dusk';
+      endReason = `All twelve guests welcomed by ${minutes(time)}.${soak} The picture of the spring goes on the wall.`;
+    } else if (n >= ENOUGH) {
+      won = true;
+      endTitle = n >= 9 ? 'A lively spring at dusk' : 'A cozy spring at dusk';
+      endReason = `The sun set after welcoming ${welcomed}.${soak} The picture of the spring goes on the wall.`;
+    } else {
+      won = false;
+      endTitle = 'A quiet spring at dusk';
+      endReason = n === 0
+        ? `The sun set over three empty pools. ${ENOUGH} guests would have made a good day.`
+        : `The sun set after welcoming ${welcomed}. ${ENOUGH} would have made a good day.`;
+    }
   };
 
   // ---- the living world, shared by play and the menus ----------------------
@@ -383,10 +550,11 @@ function setup(kit: Kit): Game {
     fx.beacon(0, 0, 0, false);
     fx.flurry(0);
     sound.gale(0);
-    kit.hud.counter('wind', '', null);
-    sound.play('win');
+    clearReadouts();
+    sound.play(won ? 'win' : 'lose');
     const results = [
       { label: 'Guests welcomed', value: `${herd.count()} of ${GOAL}` },
+      { label: 'Soaking in the picture', value: String(soakingNow()) },
       { label: 'Time', value: minutes(time) },
       { label: 'Yuzu floated', value: String(fruitFloated) },
       { label: 'Warm stones carried', value: String(stonesCarried) },
@@ -399,10 +567,13 @@ function setup(kit: Kit): Game {
   const hud = kit.hud;
 
   // The column of light over where the current lesson wants the keeper.
-  const placeBeacon = (): void => {
+  // It is also named, with the action for the device, in an arrow at the edge
+  // of the view while the place is out of sight.
+  const placeBeacon = (input: InputState): void => {
     let x = 0;
     let z = 0;
     let show = lesson < LESSONS.length;
+    let name = '';
     if (lesson === 0) {
       let best = Infinity;
       world.yuzu.forEach((t, i) => {
@@ -410,18 +581,30 @@ function setup(kit: Kit): Game {
         if (spring.treeFruit(i) > 0 && d < best) { best = d; x = t.x; z = t.z; }
       });
       if (best === Infinity) show = false;
+      name = 'Yuzu tree';
     } else if (lesson === 1 || lesson === 3) {
       let best = Infinity;
       for (const p of world.pools) {
         const d = Math.hypot(p.x - player.x, p.z - player.z);
-        if (d < best) { best = d; x = lesson === 3 ? p.cairnX : p.x; z = lesson === 3 ? p.cairnZ : p.z; }
+        if (d < best) { best = d; x = lesson === 3 ? p.cairnX : p.x; z = lesson === 3 ? p.cairnZ : p.z; name = p.name; }
       }
     } else if (lesson === 2 || lesson === 5) {
       x = world.hearth.x;
       z = world.hearth.z;
+      name = 'Hearth';
       if (lesson === 5 && sack === 0) show = false;
     } else show = false;
     fx.beacon(x, z, Math.max(world.height(x, z), world.waterLevel), show);
+    guideOn = show;
+    guideX = x;
+    guideZ = z;
+    guideName = `${name}: ${input.device === 'touch' ? 'tap' : 'press'} ${useWord(input)}`;
+  };
+  const applyQuality = (): void => {
+    quality = kit.quality;
+    world.setQuality(quality);
+    fx.setQuality(quality);
+    spring.setQuality(quality);
   };
   const tags: PoolTag[] = world.pools.map((p) => ({ x: p.x, y: 1.6, z: p.z, warmth: 0, fruit: 0, leaves: 0, guests: 0, near: false }));
 
@@ -434,6 +617,13 @@ function setup(kit: Kit): Game {
       cooling = COOLING * tune.cooling * (snow ? 1.3 : 1);
       sack = 0;
       fed = 0;
+      coldFor = 0;
+      wentCold = false;
+      camDist = 8.5;
+      camLift = 0;
+      guideOn = false;
+      if (camera.fov !== 55) { camera.fov = 55; camera.updateProjectionMatrix(); }
+      kit.renderer.toneMappingExposure = 1.0;
       hotInBasket = 0;
       stonesPlaced = 0;
       shooed = 0;
@@ -491,10 +681,11 @@ function setup(kit: Kit): Game {
       hud.crosshair(false);
       hud.say(snow
         ? 'First snow in the hills: the pools cool faster today. Start by picking a yuzu from the glowing tree.'
-        : 'Twelve guests by dusk. Start by picking a yuzu from the glowing tree.', 6);
+        : 'Welcome six guests by dusk, twelve to fill the spring. Start by picking a yuzu from the glowing tree.', 6);
     },
     update(dt: number, input: InputState) {
       time += dt;
+      if (kit.quality !== quality) applyQuality();
       if (phase === 'play') {
         day = Math.min(1, time / tune.day);
         world.setDay(day);
@@ -663,6 +854,17 @@ function setup(kit: Kit): Game {
         if (!warnedCold && warmth() < 0.3) { warnedCold = true; hud.say('The pools are cooling, so guests are waiting. Fetch warm stones from the hearth.', 5); sound.play('nope'); }
         if (warnedCold && warmth() > 0.5) warnedCold = false;
 
+        // Let the whole spring go cold and the guests give up and go home.
+        if (warmth() < COLD_LINE) {
+          if (coldFor === 0) { sound.play('warn'); hud.say(`The spring is going cold. Put a warm stone in a pool within ${COLD_GRACE} s or the guests go home.`, 5); }
+          coldFor += dt;
+          hud.counter('cold', 'Going cold', `${Math.max(0, Math.ceil(COLD_GRACE - coldFor))} s`);
+        } else if (coldFor > 0) {
+          coldFor = 0;
+          hud.counter('cold', '', null);
+          hud.say('Warm again. The guests settle back in.', 3);
+        }
+
         // The opening lessons, done by doing.
         const before = lesson;
         if (lesson === 0 && (basket.includes('fruit') || fruitFloated > 0)) lesson = 1;
@@ -676,67 +878,93 @@ function setup(kit: Kit): Game {
           if (lesson < LESSONS.length) hud.say(lesson === 4 ? `Good. Now hold Rake (${rakeWord(input)}) to sweep up leaves into your sack.` : `Good. Next, ${LESSONS[lesson]}.`, 4);
           else hud.say('You know every job now. Keep the spring warm, fruity and tidy, and welcome twelve guests by dusk.', 5);
         }
-        placeBeacon();
+        placeBeacon(input);
 
         // Points for every guest soaking happily.
         for (let i = 0; i < spring.pools.length; i += 1) score += dt * soaking[i] * spring.comfort(i) * 0.6;
 
         progress = Math.max(progress, Math.min(1, herd.count() / GOAL));
-        if (herd.count() >= GOAL) {
-          won = true;
+        const ending = herd.count() >= GOAL || day >= 1 || coldFor >= COLD_GRACE;
+        if (ending) {
+          wentCold = herd.count() < GOAL && day < 1;
+          if (herd.count() >= GOAL) score += 100 + Math.floor((1 - day) * 200);
+          else if (!wentCold) score += herd.count() * 10;
+          if (wentCold) sound.play('chill');
           phase = 'sunset';
           phaseTime = 0;
-          score += 100 + Math.floor((1 - day) * 200);
-          endTitle = 'A full spring at dusk';
-          endReason = `Twelve capybaras soaking by ${minutes(time)}. The picture of the spring goes on the wall.`;
-        } else if (day >= 1) {
-          // Dusk always ends the day well: the picture is taken, whoever came.
-          const n = herd.count();
-          won = true;
-          phase = 'photo';
-          phaseTime = 0;
-          score += n * 10;
-          endTitle = n >= 8 ? 'A lively spring at dusk' : n >= 3 ? 'A cozy spring at dusk' : 'A quiet spring at dusk';
-          endReason = n === 0
-            ? 'The sun set over three steaming pools. Tomorrow the capybaras may wander in.'
-            : `The sun set with ${n} capybara${n === 1 ? '' : 's'} soaking. The picture of the spring goes on the wall.`;
+          prompt = '';
+          guideOn = false;
+          fx.beacon(0, 0, 0, false);
+          fx.flurry(0);
+          fx.ring.visible = false;
+          sound.gale(0);
+          clearReadouts();
+          if (wentCold) hud.say('Every pool has gone cold. The guests climb out and go home.', 4);
         }
-        placeCamera(dt, false);
+        if (phase === 'play') placeCamera(dt, false);
       } else if (phase === 'sunset') {
-        fx.beacon(0, 0, 0, false);
-        fx.flurry(0);
-        sound.gale(0);
-        hud.counter('wind', '', null);
-        // The day hurries on to dusk for the picture.
+        // The day hurries on to dusk for the picture, and the last arrivals
+        // get to their pools before it is taken.
         phaseTime += dt;
         day = Math.min(1, day + dt * 0.4);
         world.setDay(day);
         walkAmount = 0;
-        fx.ring.visible = false;
+        // Open the lens a little as the light goes, so the picture stays clear.
+        kit.renderer.toneMappingExposure = 1 + 0.4 * Math.min(1, phaseTime / 2.5);
         placeScenic(dt, 1);
-        if (day >= 1 && phaseTime > 2) { phase = 'photo'; phaseTime = 0; }
+        const settled = wentCold || soakingNow() >= herd.count();
+        if (day >= 1 && phaseTime > 2.5 && (settled || phaseTime > 10)) { phase = 'photo'; phaseTime = 0; hud.say(''); }
       } else if (phase === 'photo') {
+        // Settle the camera on the fitted view, then the shutter, then hold
+        // the still picture with its caption before the results.
         phaseTime += dt;
         walkAmount = 0;
-        fx.ring.visible = false;
-        placeScenic(dt, 2);
-        if (phaseTime > 0.75 && phaseTime - dt <= 0.75) sound.play('shutter');
-        if (phaseTime > 1.8) finish();
+        if (phaseTime < PHOTO_SETTLE) placeScenic(dt, 3);
+        else if (phaseTime - dt < PHOTO_SETTLE) { snapScenic(); writeEnd(); sound.play('shutter'); }
+        if (phaseTime > PHOTO_SETTLE + PHOTO_HOLD) {
+          finish();
+          clearOverlay(hud.canvas);
+          return;
+        }
       }
 
-      live(dt, phase === 'play');
-      keeper.group.position.copy(player);
-      keeper.group.rotation.y = facing;
-      bounce = Math.max(0, bounce - dt * 4);
-      const squash = Math.sin(bounce * Math.PI) * 0.12;
-      keeper.group.scale.set(1 + squash * 0.6, 1 - squash, 1 + squash * 0.6);
-      keeper.pose(dt, walkAmount, phase === 'play' && input.held('primary'), clock);
+      // Once the shutter has fired the picture is still: nothing in it moves.
+      const still = phase === 'photo' && phaseTime >= PHOTO_SETTLE;
+      if (!still) live(dt, phase === 'play');
+      if (!still) {
+        keeper.group.position.copy(player);
+        keeper.group.rotation.y = facing;
+        bounce = Math.max(0, bounce - dt * 4);
+        const squash = Math.sin(bounce * Math.PI) * 0.12;
+        keeper.group.scale.set(1 + squash * 0.6, 1 - squash, 1 + squash * 0.6);
+        keeper.pose(dt, walkAmount, phase === 'play' && input.held('primary'), clock);
+      }
       sound.update(dt, herd.count() / GOAL, Math.max(0, (day - 0.7) / 0.3), walkAmount);
 
-      // Read-outs.
-      hud.objective(lesson < LESSONS.length && phase === 'play'
+      // Read-outs, only while the day is being played.
+      if (phase !== 'play') {
+        const flash = phase === 'photo' && !kit.reducedMotion && phaseTime >= PHOTO_SETTLE ? Math.max(0, 0.85 - (phaseTime - PHOTO_SETTLE) * 2.2) : 0;
+        drawOverlay(hud.canvas, hud.layout(), {
+          camera,
+          pools: tags,
+          photo: phase === 'photo' ? Math.min(1, phaseTime / (PHOTO_SETTLE * 0.8)) : 0,
+          flash,
+          showCaption: phase === 'photo' && phaseTime >= PHOTO_SETTLE,
+          caption: wentCold
+            ? 'Capybara Springs at dusk: the pools went cold'
+            : `Capybara Springs at dusk: ${soakingNow()} soaking`,
+          reducedMotion: kit.reducedMotion,
+          monkeys: [],
+          guide: null,
+          frost: 0,
+        });
+        return;
+      }
+      hud.objective(lesson < LESSONS.length
         ? `Next: ${LESSONS[lesson]}`
-        : `Fill the spring before dusk: ${herd.count()} of ${GOAL} guests`);
+        : herd.count() < ENOUGH
+          ? `Welcome ${ENOUGH} guests by dusk: ${herd.count()} so far`
+          : `Fill the spring before dusk: ${herd.count()} of ${GOAL} guests`);
       hud.meter('warmth', 'Spring warmth', warmth());
       hud.meter('fire', 'Hearth fire', fire.level());
       hud.meter('cozy', 'Coziness', Math.min(1, niceness()));
@@ -755,23 +983,32 @@ function setup(kit: Kit): Game {
         tag.guests = p.guests;
         tag.near = near.kind === 'pool' && near.index === i;
       });
-      troop.markers(monkeyTags);
+      troop.markers(monkeyTags, (i) => spring.pools[i].fruit);
       drawOverlay(hud.canvas, hud.layout(), {
         camera,
         pools: tags,
-        photo: phase === 'photo' ? Math.min(1, phaseTime / 1.8) : phase === 'sunset' ? 0 : -1,
-        caption: `Capybara Springs at dusk: ${herd.count()} guest${herd.count() === 1 ? '' : 's'}`,
+        photo: -1,
+        flash: 0,
+        showCaption: false,
+        caption: '',
         reducedMotion: kit.reducedMotion,
-        monkeys: phase === 'play' ? monkeyTags : [],
-        frost: phase === 'play' ? Math.max(Math.min(1, blowLeft / 4), warnLeft >= 0 ? 0.25 : 0) : 0,
+        monkeys: monkeyTags,
+        guide: guideOn ? { x: guideX, y: Math.max(world.height(guideX, guideZ), world.waterLevel) + 1.5, z: guideZ, label: guideName } : null,
+        frost: Math.max(Math.min(1, blowLeft / 4), warnLeft >= 0 ? 0.25 : 0),
       });
     },
     idle(dt: number) {
-      // Title and end screens: the spring stays alive behind the menu.
+      if (kit.quality !== quality) applyQuality();
+      // The end screen: the picture of the spring stays still behind the results.
       if (phase === 'over') {
-        placeScenic(dt, 1);
-      } else {
-        camYaw += dt * 0.06;
+        sound.update(dt, herd.count() / GOAL, 1, 0);
+        clearOverlay(kit.hud.canvas);
+        return;
+      }
+      // The title: the spring stays alive behind the menu, and the camera
+      // drifts round it unless less motion is asked for.
+      {
+        if (!kit.reducedMotion) camYaw += dt * 0.06;
         camPitch = 0.45;
         focus.set(0, 0.5, -2);
         const d = 22;
@@ -780,7 +1017,7 @@ function setup(kit: Kit): Game {
       }
       live(dt, false);
       keeper.pose(dt, 0, false, clock);
-      sound.update(dt, started ? herd.count() / GOAL : 0.3, phase === 'over' ? 1 : 0, 0);
+      sound.update(dt, started ? herd.count() / GOAL : 0.3, 0, 0);
       clearOverlay(kit.hud.canvas);
     },
     snapshot() {
@@ -837,11 +1074,11 @@ function setup(kit: Kit): Game {
 export const gameDefinition: GameDefinition = {
   title: 'Capybara Springs',
   tagline: 'Warm pools, floating yuzu and sleepy capybaras.',
-  briefing: 'Float yuzu, stack warm stones and rake leaves, and more capybaras wander in. Nothing can go wrong: at dusk the day ends with a picture of the spring.',
+  briefing: 'Float yuzu, stack warm stones and rake leaves, and more capybaras wander in. Welcome six by dusk and never let every pool go cold. The day ends with a picture of the spring.',
   theme: { accent: '#f29a4a', ink: '#fbf3e4', surface: '#1f2a2e' },
   actions: { use: 'Carry', primary: 'Rake', dash: 'Hurry' },
   options: [
-    { id: 'difficulty', label: 'Pace', choices: [{ id: 'steady', label: 'Calm' }, { id: 'gentle', label: 'Slow' }, { id: 'brisk', label: 'Quick' }] },
+    { id: 'difficulty', label: 'Pace', choices: [{ id: 'gentle', label: 'Slow' }, { id: 'steady', label: 'Usual' }, { id: 'brisk', label: 'Fast' }] },
     { id: 'season', label: 'Season', choices: [{ id: 'autumn', label: 'Autumn' }, { id: 'snow', label: 'First snow' }] },
   ],
   setup,

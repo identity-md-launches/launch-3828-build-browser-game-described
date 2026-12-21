@@ -37,6 +37,8 @@ export interface Spring {
   pickFruit(t: number): boolean;
   reset(warmth: number): void;
   update(dt: number, time: number, cooling: number, reheat: number): void;
+  /** Draw the share of steam a quality tier asks for. */
+  setQuality(quality: 'low' | 'medium' | 'high'): void;
 }
 
 export function buildSpring(kit: Kit, scene: THREE.Scene, world: World): Spring {
@@ -76,7 +78,7 @@ export function buildSpring(kit: Kit, scene: THREE.Scene, world: World): Spring 
 
   // Steam over each pool: more and thicker the warmer it is.
   const puff = puffTexture(kit);
-  const steamCount = kit.quality === 'low' ? 24 : STEAM;
+  const steamCount = STEAM;
   const steams = world.pools.map((p) => {
     const geo = new THREE.BufferGeometry();
     const arr = new Float32Array(steamCount * 3);
@@ -96,6 +98,8 @@ export function buildSpring(kit: Kit, scene: THREE.Scene, world: World): Spring 
     scene.add(points);
     return { arr, geo, material, life, pool: p };
   });
+
+  for (const st of steams) st.geo.setDrawRange(0, kit.quality === 'low' ? 24 : steamCount);
 
   // Hearth stones and tree fruit.
   const heat: number[] = world.hearth.stones.map(() => 1);
@@ -143,6 +147,9 @@ export function buildSpring(kit: Kit, scene: THREE.Scene, world: World): Spring 
       for (const p of pools) { p.warmth = warmth; p.fruit = 0; p.leaves = 0; p.guests = 0; }
       for (let k = 0; k < heat.length; k += 1) heat[k] = 1;
       for (let k = 0; k < treeFruitCount.length; k += 1) { treeFruitCount[k] = 3; regrow[k] = 0; }
+    },
+    setQuality(tier) {
+      for (const st of steams) st.geo.setDrawRange(0, tier === 'low' ? 24 : steamCount);
     },
     update(dt, time, cooling, reheat) {
       pools.forEach((p, i) => {

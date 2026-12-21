@@ -29,7 +29,8 @@ export interface Leaves {
 }
 
 export function buildLeaves(kit: Kit, scene: THREE.Scene, world: World): Leaves {
-  const max = kit.quality === 'low' ? 180 : 260;
+  // The same simulation on every quality tier, so play never depends on it.
+  const max = 260;
   const mesh = new THREE.InstancedMesh(
     new THREE.PlaneGeometry(0.42, 0.42),
     new THREE.MeshStandardMaterial({ map: leafTexture(kit), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.8 }),

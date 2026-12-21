@@ -7,17 +7,25 @@
 // on a phone on its side.
 import * as THREE from 'three';
 import type { HudLayout } from '../platform/kit/types';
+import type { MonkeyMark } from './macaques';
 
 export interface PoolTag { x: number; y: number; z: number; warmth: number; fruit: number; leaves: number; guests: number; near: boolean }
 
 export interface OverlayState {
   camera: THREE.PerspectiveCamera;
   pools: PoolTag[];
-  /** 0 to 1 while the photo is being taken, else -1. */
+  /** 0 to 1 while the frame of the photo closes in, 1 while it is held, else -1. */
   photo: number;
+  /** 0 to 1: the white of the camera flash. */
+  flash: number;
+  /** Whether the caption is written under the picture yet. */
+  showCaption: boolean;
   reducedMotion: boolean;
   /** Monkeys that are after the fruit. */
-  monkeys: Array<{ x: number; y: number; z: number; stealing: boolean }>;
+  monkeys: MonkeyMark[];
+  /** Where the current lesson wants the keeper, named, or null. Drawn as an
+   * arrow at the edge of the view while the place is out of sight. */
+  guide: { x: number; y: number; z: number; label: string } | null;
   /** 0 to 1: frost creeping in from the edges while a cold wind blows. */
   frost: number;
   /** The line written under the picture at dusk. */
@@ -30,16 +38,27 @@ const hits = (b: Box): boolean => {
   for (const o of placed) if (b.x < o.x + o.w + 4 && b.x + b.w + 4 > o.x && b.y < o.y + o.h + 4 && b.y + b.h + 4 > o.y) return true;
   return false;
 };
-// Nudge a tag up or down, inside the free box, until it no longer covers one already drawn.
-function settle(b: Box, top: number, bottom: number): Box {
+// Nudge a tag up or down, inside the free box, until it no longer covers one
+// already drawn. The box is the whole extent of what will be drawn. Returns
+// null, and reserves nothing, when there is no clear place for it: the tag is
+// then left out this frame rather than drawn over another.
+function settle(b: Box, top: number, bottom: number): Box | null {
   const y0 = b.y;
-  for (let k = 1; k <= 8 && hits(b); k += 1) {
+  for (let k = 1; k <= 12 && hits(b); k += 1) {
     const dy = Math.ceil(k / 2) * (b.h + 6) * (k % 2 === 1 ? 1 : -1);
     b.y = Math.max(top, Math.min(bottom - b.h, y0 + dy));
   }
+  if (hits(b) || b.y < top || b.y + b.h > bottom) return null;
   placed.push({ x: b.x, y: b.y, w: b.w, h: b.h });
   return b;
 }
+
+const MONKEY_TEXT: Record<MonkeyMark['state'], string> = {
+  coming: 'Monkey coming',
+  watching: 'Monkey at the pool',
+  waiting: 'Monkey looking for yuzu',
+  stealing: 'Monkey stealing yuzu',
+};
 
 const v = new THREE.Vector3();
 const FONT = '600 12px system-ui, -apple-system, Segoe UI, sans-serif';
@@ -77,35 +96,99 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
   if (state.photo < 0) {
     ctx.font = FONT;
     ctx.textBaseline = 'middle';
+    // The arrow to the place the current lesson wants, while it is out of
+    // sight: placed first, so every other tag keeps clear of it.
+    if (state.guide) {
+      const g = state.guide;
+      v.set(g.x, g.y, g.z).project(state.camera);
+      const behind = v.z > 1;
+      let nx = behind ? -v.x : v.x;
+      let ny = behind ? -v.y : v.y;
+      const inside = !behind && nx > -0.92 && nx < 0.92 && ny > -0.92 && ny < 0.92;
+      if (!inside) {
+        if (behind && Math.abs(nx) < 0.05 && Math.abs(ny) < 0.05) ny = -1;
+        const cx = (box.l + box.r) / 2;
+        const cy = (box.t + box.b) / 2;
+        const dx = nx * layout.width * 0.5;
+        const dy = -ny * layout.height * 0.5;
+        const len = Math.hypot(dx, dy) || 1;
+        const ux = dx / len;
+        const uy = dy / len;
+        const gw = Math.min(box.r - box.l, ctx.measureText(g.label).width + 44);
+        const gh = 30;
+        // Run out from the centre until the chip meets the edge of the free box.
+        const sx = Math.abs(ux) > 0.001 ? ((box.r - box.l) / 2 - gw / 2) / Math.abs(ux) : Infinity;
+        const sy = Math.abs(uy) > 0.001 ? ((box.b - box.t) / 2 - gh / 2) / Math.abs(uy) : Infinity;
+        const t = Math.min(sx, sy);
+        const gx = Math.max(box.l, Math.min(box.r - gw, cx + ux * t - gw / 2));
+        const gy = Math.max(box.t, Math.min(box.b - gh, cy + uy * t - gh / 2));
+        placed.push({ x: gx, y: gy, w: gw, h: gh });
+        ctx.fillStyle = 'rgba(40,32,20,0.88)';
+        roundRect(ctx, gx, gy, gw, gh, 15);
+        ctx.fill();
+        ctx.strokeStyle = '#ffe9a8';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        // The arrow, turned toward the place.
+        const ax = gx + 16;
+        const ay = gy + gh / 2;
+        ctx.save();
+        ctx.translate(ax, ay);
+        ctx.rotate(Math.atan2(uy, ux));
+        ctx.fillStyle = '#ffd870';
+        ctx.beginPath();
+        ctx.moveTo(8, 0);
+        ctx.lineTo(-5, -6);
+        ctx.lineTo(-2, 0);
+        ctx.lineTo(-5, 6);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+        ctx.fillStyle = '#fff4dc';
+        ctx.textAlign = 'left';
+        ctx.fillText(g.label, gx + 30, ay);
+      }
+    }
+
     // Narrower tags on an upright phone, where the free area is small.
     const w = layout.shape === 'upright' ? 96 : 120;
-    const h = 30;
     const dots = 6;
     for (const p of state.pools) {
       v.set(p.x, p.y, p.z).project(state.camera);
       if (v.z > 1 || v.z < -1) continue;
+      const cold = p.warmth < 0.3;
+      // A cold pool's tag is taller: the word Cold is its first row, inside the
+      // reserved box, so nothing placed later can cover it.
+      const top = cold ? 14 : 0;
+      const h = 30 + top;
       let sx = (v.x * 0.5 + 0.5) * layout.width - w / 2;
       let sy = (-v.y * 0.5 + 0.5) * layout.height - h;
       sx = Math.max(box.l, Math.min(box.r - w, sx));
-      sy = Math.max(box.t + 16, Math.min(box.b - h, sy));
-      sy = settle({ x: sx, y: sy, w, h }, box.t + 16, box.b).y;
-      const cold = p.warmth < 0.3;
-      ctx.globalAlpha = p.near ? 1 : 0.82;
-      ctx.fillStyle = 'rgba(30,36,44,0.72)';
+      sy = Math.max(box.t, Math.min(box.b - h, sy));
+      const spot = settle({ x: sx, y: sy, w, h }, box.t, box.b);
+      if (!spot) continue;
+      sy = spot.y;
+      ctx.globalAlpha = p.near ? 1 : 0.86;
+      ctx.fillStyle = 'rgba(30,36,44,0.76)';
       roundRect(ctx, sx, sy, w, h, 8);
       ctx.fill();
+      if (cold) {
+        ctx.fillStyle = '#d8ecff';
+        ctx.textAlign = 'left';
+        ctx.fillText('Cold', sx + 8, sy + 10);
+      }
       // Warmth bar.
       ctx.fillStyle = 'rgba(255,255,255,0.18)';
-      roundRect(ctx, sx + 8, sy + 7, w - 16, 5, 2.5);
+      roundRect(ctx, sx + 8, sy + top + 7, w - 16, 5, 2.5);
       ctx.fill();
       ctx.fillStyle = cold ? '#8cc4ff' : '#ffab5c';
-      roundRect(ctx, sx + 8, sy + 7, Math.max(5, (w - 16) * p.warmth), 5, 2.5);
+      roundRect(ctx, sx + 8, sy + top + 7, Math.max(5, (w - 16) * p.warmth), 5, 2.5);
       ctx.fill();
       // Fruit dots, then leaves.
       for (let i = 0; i < dots; i += 1) {
         ctx.fillStyle = i < p.fruit ? '#ffd23f' : 'rgba(255,255,255,0.2)';
         ctx.beginPath();
-        ctx.arc(sx + 12 + i * 9, sy + 21, 3, 0, Math.PI * 2);
+        ctx.arc(sx + 12 + i * 9, sy + top + 21, 3, 0, Math.PI * 2);
         ctx.fill();
       }
       if (p.leaves > 0) {
@@ -113,37 +196,35 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
         ctx.textAlign = 'right';
         if (layout.shape === 'upright') {
           // No room for the word: a small leaf shape and the count.
-          ctx.fillText(String(p.leaves), sx + w - 8, sy + 21);
+          ctx.fillText(String(p.leaves), sx + w - 8, sy + top + 21);
           ctx.beginPath();
-          ctx.ellipse(sx + w - 24, sy + 21, 5, 2.6, -0.6, 0, Math.PI * 2);
+          ctx.ellipse(sx + w - 24, sy + top + 21, 5, 2.6, -0.6, 0, Math.PI * 2);
           ctx.fill();
-        } else ctx.fillText(`${p.leaves} ${p.leaves === 1 ? 'leaf' : 'leaves'}`, sx + w - 8, sy + 21);
-      }
-      if (cold) {
-        ctx.fillStyle = '#d8ecff';
-        ctx.textAlign = 'center';
-        // Above the tag: tags are kept 16 px below the top of the free area for it.
-        ctx.fillText('Cold', sx + w / 2, sy - 8);
+        } else ctx.fillText(`${p.leaves} ${p.leaves === 1 ? 'leaf' : 'leaves'}`, sx + w - 8, sy + top + 21);
       }
     }
     ctx.globalAlpha = 1;
 
-    // A tag over every monkey after the fruit, kept on screen so the keeper can find it.
+    // A tag over every monkey after the fruit, kept on screen so the keeper can
+    // find it. Only a monkey caught taking a yuzu gets the red alarm.
     for (const m of state.monkeys) {
       v.set(m.x, m.y, m.z).project(state.camera);
       const behind = v.z > 1;
-      const text = m.stealing ? 'Monkey stealing yuzu' : 'Monkey';
-      const mw = ctx.measureText(text).width + 20;
+      const text = MONKEY_TEXT[m.state];
+      const alarm = m.state === 'stealing';
+      const mw = Math.min(box.r - box.l, ctx.measureText(text).width + 20);
       let mx = (v.x * 0.5 + 0.5) * layout.width - mw / 2;
       let my = (-v.y * 0.5 + 0.5) * layout.height - 26;
       if (behind) { mx = layout.width - mx - mw; my = box.b - 26; }
       mx = Math.max(box.l, Math.min(box.r - mw, mx));
       my = Math.max(box.t, Math.min(box.b - 24, my));
-      my = settle({ x: mx, y: my, w: mw, h: 24 }, box.t, box.b).y;
-      ctx.fillStyle = m.stealing ? 'rgba(150,40,36,0.9)' : 'rgba(30,36,44,0.8)';
+      const spot = settle({ x: mx, y: my, w: mw, h: 24 }, box.t, box.b);
+      if (!spot) continue;
+      my = spot.y;
+      ctx.fillStyle = alarm ? 'rgba(150,40,36,0.9)' : 'rgba(30,36,44,0.8)';
       roundRect(ctx, mx, my, mw, 24, 12);
       ctx.fill();
-      ctx.strokeStyle = '#ff9a8a';
+      ctx.strokeStyle = alarm ? '#ff9a8a' : '#e8d8c8';
       ctx.lineWidth = 1.5;
       ctx.stroke();
       ctx.fillStyle = '#fff4ec';
@@ -163,13 +244,13 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
     }
   } else {
     // The picture of the spring: a cream frame closes in, and a flash.
-    const k = Math.min(1, state.photo * 2);
+    const k = Math.min(1, state.photo);
     const inset = 10 + 14 * k;
     ctx.strokeStyle = `rgba(250,244,228,${0.9 * k})`;
     ctx.lineWidth = inset;
     ctx.strokeRect(box.l + inset / 2, box.t + inset / 2, box.r - box.l - inset, box.b - box.t - inset);
     // The caption on the frame's lower edge, once the frame has closed in.
-    if (k >= 1) {
+    if (state.showCaption) {
       ctx.font = CAPTION;
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'center';
@@ -184,8 +265,8 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
       ctx.fillStyle = '#2a2622';
       ctx.fillText(text, cx, cy);
     }
-    if (!state.reducedMotion && state.photo > 0.45 && state.photo < 0.8) {
-      ctx.fillStyle = `rgba(255,255,255,${Math.max(0, 0.85 - (state.photo - 0.45) * 2.6)})`;
+    if (state.flash > 0.01) {
+      ctx.fillStyle = `rgba(255,255,255,${Math.min(0.85, state.flash)})`;
       ctx.fillRect(box.l, box.t, box.r - box.l, box.b - box.t);
     }
   }
