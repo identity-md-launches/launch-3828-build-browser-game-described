@@ -1,673 +1,524 @@
-// The walled garden: ground, ruins, trees, grass, the six braziers, the bell at
-// the centre, the gate to the north, the sky, the mist and every light.
-// All of it is built here from code; the layout is the same on every visit.
+// The valley: terrain, sky and the light of one day, the three pools, the
+// warm-stone hearth, yuzu and maple trees, lanterns, fence and the gate the
+// capybaras come in by. Everything is built from code.
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Kit } from '../platform/kit/types';
-import { barkTexture, flameTexture, glowTexture, grassTexture, makeRng, mistTexture, pavingTextures, stoneTexture } from './textures';
-
-/** Half the width of the garden, wall to wall. */
-export const HALF = 54;
-export const START = { x: 0, z: 44 };
-export const BRAZIER_SPOTS: Array<[number, number]> = [[-30, 30], [32, 26], [-40, -4], [38, -10], [-22, -36], [24, -38]];
-const MOON = new THREE.Vector3(-0.38, 0.5, -0.78).normalize();
+import { groundTexture, makeRng, rockTexture, woodTexture } from './textures';
 
 export interface Circle { x: number; z: number; r: number }
-export interface Block { x0: number; x1: number; z0: number; z1: number }
 
-export interface Brazier {
-  x: number;
-  z: number;
-  lit: boolean;
-  /** 0 cold, 1 burning. Follows `lit` over a second or so. */
-  glow: number;
-  light: THREE.PointLight;
-  flames: THREE.Sprite[];
-  halo: THREE.Sprite;
-  coals: THREE.MeshStandardMaterial;
+export interface PoolSite extends Circle {
+  name: string;
+  water: THREE.Mesh;
+  waterMaterial: THREE.MeshStandardMaterial;
+  /** Where the warm stones are stacked, on the rim. */
+  cairnX: number;
+  cairnZ: number;
 }
+
+export interface YuzuTree { x: number; z: number; fruits: THREE.Mesh[] }
+
+export interface Hearth { x: number; z: number; stones: THREE.Mesh[]; light: THREE.PointLight }
 
 export interface World {
-  braziers: Brazier[];
-  lanternLight: THREE.PointLight;
-  hollowLight: THREE.PointLight;
-  /** 0 shut, 1 open. */
-  gateOpen: number;
-  setGate(open: boolean): void;
-  /** Start the bell swinging. */
-  toll(): void;
-  /** Push a point out of everything solid. */
-  resolve(position: THREE.Vector3, radius: number): void;
-  /** 0 when every brazier is cold, 1 when all burn. */
-  warmth: number;
-  reset(): void;
-  update(dt: number, time: number, focus: THREE.Vector3, camera: THREE.Camera): void;
+  height(x: number, z: number): number;
+  pools: PoolSite[];
+  yuzu: YuzuTree[];
+  maples: Circle[];
+  hearth: Hearth;
+  gate: { x: number; z: number };
+  obstacles: Circle[];
+  /** Radius of the part of the valley the keeper may walk. */
+  bounds: number;
+  waterLevel: number;
+  /** 0 is late morning, 1 is dusk. */
+  setDay(t: number): void;
+  animate(dt: number, time: number): void;
+  /** Light colour of the sun now, for anything that wants to match it. */
+  sun: THREE.DirectionalLight;
 }
 
-const SKY_VERTEX = `
-varying vec3 vDir;
-void main() {
-  vDir = position;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-}`;
+export const WATER_LEVEL = -0.12;
+export const BOUNDS = 23;
 
-const SKY_FRAGMENT = `
-varying vec3 vDir;
-uniform vec3 uMoon;
-uniform vec3 uHorizon;
-uniform float uTime;
-float hash(vec3 p) {
-  p = fract(p * 0.3183099 + 0.1);
-  p *= 17.0;
-  return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
-}
-float noise(vec3 x) {
-  vec3 i = floor(x);
-  vec3 f = fract(x);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(
-    mix(mix(hash(i), hash(i + vec3(1.0, 0.0, 0.0)), f.x), mix(hash(i + vec3(0.0, 1.0, 0.0)), hash(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
-    mix(mix(hash(i + vec3(0.0, 0.0, 1.0)), hash(i + vec3(1.0, 0.0, 1.0)), f.x), mix(hash(i + vec3(0.0, 1.0, 1.0)), hash(i + vec3(1.0, 1.0, 1.0)), f.x), f.y),
-    f.z);
-}
-void main() {
-  vec3 d = normalize(vDir);
-  float h = max(d.y, 0.0);
-  vec3 col = mix(uHorizon, vec3(0.003, 0.007, 0.02), pow(h, 0.42));
-  vec3 grid = d * 380.0;
-  float s = hash(floor(grid));
-  float star = step(0.9972, s) * smoothstep(0.5, 0.1, length(fract(grid) - 0.5)) * smoothstep(0.04, 0.3, d.y);
-  col += vec3(0.75, 0.82, 1.0) * star * (0.7 + 0.5 * sin(uTime * (1.0 + s * 5.0) + s * 60.0)) * 1.6;
-  float m = max(dot(d, uMoon), 0.0);
-  float disc = smoothstep(0.99905, 0.99935, m);
-  float seas = noise(d * 55.0) * 0.5 + noise(d * 130.0) * 0.3;
-  col += vec3(1.0, 0.96, 0.86) * disc * (2.6 - seas * 1.6);
-  col += vec3(0.35, 0.46, 0.75) * (pow(m, 90.0) * 0.55 + pow(m, 10.0) * 0.1);
-  float c = noise(d * vec3(2.6, 9.0, 2.6) + vec3(uTime * 0.008, 0.0, 0.0)) * 0.62 + noise(d * vec3(6.0, 21.0, 6.0) - vec3(uTime * 0.012, 0.0, 0.0)) * 0.38;
-  float cloud = smoothstep(0.5, 0.78, c) * smoothstep(0.02, 0.22, d.y);
-  vec3 cloudColor = mix(vec3(0.015, 0.022, 0.04), vec3(0.3, 0.36, 0.5), pow(m, 5.0));
-  col = mix(col, cloudColor, cloud * 0.7);
-  gl_FragColor = vec4(col, 1.0);
-  #include <tonemapping_fragment>
-  #include <colorspace_fragment>
-}`;
+const POOL_LIST: Array<{ name: string; x: number; z: number; r: number; cairn: number }> = [
+  { name: 'Upper pool', x: 0, z: -8, r: 4.3, cairn: 0.6 },
+  { name: 'Maple pool', x: -10.5, z: 2.5, r: 3.5, cairn: 2.3 },
+  { name: 'Stone pool', x: 10, z: 3.5, r: 3.7, cairn: 0.9 },
+];
 
-/** A box whose texture keeps the same scale on every face, whatever its size. */
-function stoneBox(w: number, h: number, d: number, shift = 0): THREE.BoxGeometry {
-  const g = new THREE.BoxGeometry(w, h, d);
-  const uv = g.attributes.uv;
-  const dims = [[d, h], [d, h], [w, d], [w, d], [w, h], [w, h]];
-  for (let f = 0; f < 6; f += 1) {
-    for (let v = 0; v < 4; v += 1) {
-      const i = f * 4 + v;
-      uv.setXY(i, uv.getX(i) * dims[f][0] * 0.25 + shift + f * 0.17, uv.getY(i) * dims[f][1] * 0.25 + shift * 0.6);
-    }
+const smooth = (a: number, b: number, x: number): number => {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+
+export function terrainHeight(x: number, z: number): number {
+  const r = Math.hypot(x, z);
+  let h = 0.35 * Math.sin(x * 0.21 + 1.3) * Math.cos(z * 0.17) + 0.22 * Math.sin(x * 0.07 + z * 0.11);
+  // The north side climbs gently, so the upper pool sits on a terrace.
+  h += smooth(-2, -22, z) * 1.2 * smooth(26, 12, r);
+  let basin = 0;
+  for (const p of POOL_LIST) {
+    const d = Math.hypot(x - p.x, z - p.z);
+    const flat = smooth(p.r + 0.6, p.r + 4, d);
+    h *= flat;
+    if (d < p.r) basin = Math.min(basin, -0.25 - 0.85 * (1 - (d / p.r) * (d / p.r)));
   }
-  return g;
+  // The mountains all round.
+  if (r > 25) {
+    const out = r - 25;
+    const a = Math.atan2(z, x);
+    const ridge = 0.6 + 0.4 * Math.sin(a * 5 + 0.7) * Math.cos(a * 3 - 1.1) + 0.15 * Math.sin(a * 17);
+    h += out * out * 0.014 * ridge + out * 0.25;
+    h += Math.sin(x * 0.13) * Math.cos(z * 0.11) * Math.min(out, 30) * 0.12;
+  }
+  return h + basin;
 }
 
-function stoneCylinder(top: number, bottom: number, h: number, sides: number): THREE.CylinderGeometry {
-  const g = new THREE.CylinderGeometry(top, bottom, h, sides);
-  const uv = g.attributes.uv;
-  const around = Math.PI * (top + bottom) * 0.25;
-  for (let i = 0; i < uv.count; i += 1) uv.setXY(i, uv.getX(i) * around, uv.getY(i) * h * 0.25);
-  return g;
-}
+interface Key { t: number; elev: number; az: number; sun: number; sunI: number; zenith: number; horizon: number; fog: number; hemi: number; hemiI: number }
 
-function archGeometry(span: number, rise: number, depth: number): THREE.BufferGeometry {
-  const half = span / 2;
-  const shape = new THREE.Shape();
-  shape.moveTo(-half, 0);
-  shape.lineTo(-half, rise);
-  shape.lineTo(half, rise);
-  shape.lineTo(half, 0);
-  shape.lineTo(half - 0.55, 0);
-  shape.absellipse(0, 0, half - 0.55, rise - 0.45, 0, Math.PI, false, 0);
-  shape.lineTo(-half, 0);
-  const g = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false, curveSegments: 14 });
-  g.translate(0, 0, -depth / 2);
-  const uv = g.attributes.uv;
-  for (let i = 0; i < uv.count; i += 1) uv.setXY(i, uv.getX(i) * 0.25, uv.getY(i) * 0.25);
-  return g;
-}
-
-function treeGeometry(seed: number): THREE.BufferGeometry {
-  const rand = makeRng(seed);
-  const parts: THREE.BufferGeometry[] = [];
-  const grow = (base: THREE.Matrix4, length: number, radius: number, depth: number) => {
-    const piece = new THREE.CylinderGeometry(radius * 0.62, radius, length, depth > 1 ? 6 : 5);
-    piece.translate(0, length / 2, 0);
-    piece.applyMatrix4(base);
-    parts.push(piece);
-    if (depth === 0) return;
-    const children = depth === 3 ? 3 : 2 + (rand() < 0.4 ? 1 : 0);
-    for (let c = 0; c < children; c += 1) {
-      const child = base.clone()
-        .multiply(new THREE.Matrix4().makeTranslation(0, length * (0.62 + rand() * 0.36), 0))
-        .multiply(new THREE.Matrix4().makeRotationY((c / children) * Math.PI * 2 + rand() * 1.2))
-        .multiply(new THREE.Matrix4().makeRotationZ(0.45 + rand() * 0.55));
-      grow(child, length * (0.6 + rand() * 0.16), radius * 0.6, depth - 1);
-    }
-  };
-  grow(new THREE.Matrix4().makeRotationZ((rand() - 0.5) * 0.2), 2.6 + rand() * 1.2, 0.3 + rand() * 0.1, 3);
-  return mergeGeometries(parts) as THREE.BufferGeometry;
-}
-
-/** 1 on the paved paths and plazas, 0 in the overgrown beds. */
-export function paved(x: number, z: number): number {
-  const band = (d: number, inner: number, outer: number) => 1 - Math.min(1, Math.max(0, (d - inner) / (outer - inner)));
-  let p = band(Math.abs(x), 3.4, 5.4);
-  if (Math.abs(x) < 46) p = Math.max(p, band(Math.abs(z), 2.6, 4.4));
-  p = Math.max(p, band(Math.hypot(x, z), 13.5, 16));
-  for (const [bx, bz] of BRAZIER_SPOTS) p = Math.max(p, band(Math.hypot(x - bx, z - bz), 3.6, 5.6));
-  p = Math.max(p, band(Math.hypot(x - START.x, z - START.z), 5, 8));
-  return p;
-}
+// The day in keyframes, from late morning to dusk.
+const DAY: Key[] = [
+  { t: 0, elev: 0.95, az: 0.9, sun: 0xfff1dc, sunI: 2.6, zenith: 0x4f8fd8, horizon: 0xcfe5f2, fog: 0xc9dce4, hemi: 0xbcd6f5, hemiI: 1.0 },
+  { t: 0.55, elev: 0.62, az: 0.2, sun: 0xffe9c8, sunI: 2.5, zenith: 0x5a8fd2, horizon: 0xdfe8ea, fog: 0xd3dcdc, hemi: 0xc6d6ea, hemiI: 0.95 },
+  { t: 0.82, elev: 0.26, az: -0.35, sun: 0xffbf7a, sunI: 2.1, zenith: 0x6a86c8, horizon: 0xffd09a, fog: 0xf0cda6, hemi: 0xe8c9a8, hemiI: 0.8 },
+  { t: 1, elev: 0.05, az: -0.6, sun: 0xff875a, sunI: 1.25, zenith: 0x34417e, horizon: 0xff9c7c, fog: 0xb99096, hemi: 0x9c8fb0, hemiI: 0.55 },
+];
 
 export function buildWorld(kit: Kit, scene: THREE.Scene): World {
-  const rand = makeRng(20261);
-  const detail = kit.quality === 'high' ? 1 : kit.quality === 'medium' ? 0.6 : 0.3;
-  const circles: Circle[] = [];
-  const blocks: Block[] = [];
+  const rand = makeRng(7);
+  const quality = kit.quality;
+  const rock = rockTexture(kit);
+  const wood = woodTexture(kit);
 
-  // ---- sky, fog, lights ----------------------------------------------------
-  const coldFog = new THREE.Color(0x0e1829);
-  const warmFog = new THREE.Color(0x211d26);
-  const fog = new THREE.FogExp2(coldFog.getHex(), 0.019);
-  scene.fog = fog;
-  scene.background = coldFog.clone();
-  const skyMaterial = new THREE.ShaderMaterial({
-    vertexShader: SKY_VERTEX,
-    fragmentShader: SKY_FRAGMENT,
-    uniforms: { uMoon: { value: MOON }, uHorizon: { value: new THREE.Color(0x0e1829) }, uTime: { value: 0 } },
-    side: THREE.BackSide,
-    depthWrite: false,
-    fog: false,
-  });
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(300, 32, 16), skyMaterial);
-  sky.renderOrder = -10;
-  sky.frustumCulled = false;
+  // ---- sky ----------------------------------------------------------------
+  const skyUniforms = {
+    uZenith: { value: new THREE.Color(0x4f8fd8) },
+    uHorizon: { value: new THREE.Color(0xcfe5f2) },
+    uSunDir: { value: new THREE.Vector3(0, 1, 0) },
+    uSunColor: { value: new THREE.Color(0xffffff) },
+  };
+  const sky = new THREE.Mesh(
+    new THREE.SphereGeometry(420, 32, 16),
+    new THREE.ShaderMaterial({
+      uniforms: skyUniforms,
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      vertexShader: 'varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+      fragmentShader: [
+        'uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uSunDir; uniform vec3 uSunColor; varying vec3 vDir;',
+        'void main(){',
+        '  float h = clamp(vDir.y, -0.2, 1.0);',
+        '  vec3 col = mix(uHorizon, uZenith, pow(max(h, 0.0), 0.55));',
+        '  float s = max(dot(normalize(vDir), normalize(uSunDir)), 0.0);',
+        '  col += uSunColor * (pow(s, 600.0) * 2.5 + pow(s, 12.0) * 0.35);',
+        '  gl_FragColor = vec4(col, 1.0);',
+        '  #include <colorspace_fragment>',
+        '}',
+      ].join('\n'),
+    }),
+  );
+  sky.renderOrder = -1;
   scene.add(sky);
+  scene.fog = new THREE.Fog(0xc9dce4, 40, 210);
+  scene.background = new THREE.Color(0xc9dce4);
 
-  const hemi = new THREE.HemisphereLight(0x3f5a92, 0x0b0e14, 0.62);
+  // ---- light --------------------------------------------------------------
+  const hemi = new THREE.HemisphereLight(0xbcd6f5, 0x5d6b3e, 1.0);
   scene.add(hemi);
-  const moon = new THREE.DirectionalLight(0x9db8ff, 1.35);
-  moon.castShadow = true;
-  const shadowSize = kit.quality === 'high' ? 2048 : 1024;
-  moon.shadow.mapSize.set(shadowSize, shadowSize);
-  moon.shadow.camera.left = -34;
-  moon.shadow.camera.right = 34;
-  moon.shadow.camera.top = 34;
-  moon.shadow.camera.bottom = -34;
-  moon.shadow.camera.near = 1;
-  moon.shadow.camera.far = 160;
-  moon.shadow.bias = -0.0006;
-  moon.shadow.normalBias = 0.05;
-  scene.add(moon, moon.target);
+  const sun = new THREE.DirectionalLight(0xfff1dc, 2.6);
+  sun.castShadow = true;
+  const shadowSize = quality === 'high' ? 2048 : quality === 'medium' ? 1536 : 1024;
+  sun.shadow.mapSize.set(shadowSize, shadowSize);
+  sun.shadow.camera.left = -30;
+  sun.shadow.camera.right = 30;
+  sun.shadow.camera.top = 30;
+  sun.shadow.camera.bottom = -30;
+  sun.shadow.camera.near = 1;
+  sun.shadow.camera.far = 140;
+  sun.shadow.bias = -0.0005;
+  sun.shadow.normalBias = 0.04;
+  scene.add(sun);
+  scene.add(sun.target);
 
-  const lanternLight = new THREE.PointLight(0xffa64d, 0, 30, 1.7);
-  lanternLight.castShadow = kit.quality === 'high';
-  lanternLight.shadow.mapSize.set(512, 512);
-  lanternLight.shadow.camera.near = 0.25;
-  lanternLight.shadow.camera.far = 30;
-  lanternLight.shadow.bias = -0.004;
-  lanternLight.shadow.normalBias = 0.04;
-  scene.add(lanternLight);
-  const hollowLight = new THREE.PointLight(0x9a5cff, 0, 26, 1.6);
-  scene.add(hollowLight);
-
-  // ---- materials -----------------------------------------------------------
-  const stoneMap = stoneTexture(kit, 7);
-  const stone = new THREE.MeshLambertMaterial({ map: stoneMap, bumpMap: stoneMap, bumpScale: 2.2 });
-  const darkStone = new THREE.MeshLambertMaterial({ map: stoneMap, bumpMap: stoneMap, bumpScale: 2.2, color: 0x8b90a0 });
-  const iron = new THREE.MeshStandardMaterial({ color: 0x1b1d22, roughness: 0.55, metalness: 0.85 });
-  const bronze = new THREE.MeshStandardMaterial({ color: 0x8a6a3a, roughness: 0.4, metalness: 0.9, emissive: 0x2a1a08, emissiveIntensity: 0.6 });
-  const slate = new THREE.MeshLambertMaterial({ color: 0x1c2230 });
-  const bark = new THREE.MeshLambertMaterial({ map: barkTexture(kit, 3) });
-  const paving = pavingTextures(kit, 41);
-  const groundSize = HALF * 2 + 60;
-  paving.map.repeat.set(groundSize / 8, groundSize / 8);
-  paving.bump.repeat.copy(paving.map.repeat);
-  const groundMaterial = new THREE.MeshStandardMaterial({ map: paving.map, bumpMap: paving.bump, bumpScale: 1.5, roughness: 0.66, metalness: 0.04, vertexColors: true });
-
-  const tint = new THREE.Color();
-  const place = (geometry: THREE.BufferGeometry, material: THREE.Material, matrices: THREE.Matrix4[], cast = true, shade = 0.3): THREE.InstancedMesh | null => {
-    if (matrices.length === 0) return null;
-    const mesh = new THREE.InstancedMesh(geometry, material, matrices.length);
-    matrices.forEach((m, i) => {
-      mesh.setMatrixAt(i, m);
-      if (shade > 0) mesh.setColorAt(i, tint.setScalar(1 - rand() * shade));
-    });
-    mesh.castShadow = cast;
-    mesh.receiveShadow = true;
-    mesh.frustumCulled = false;
-    scene.add(mesh);
-    return mesh;
-  };
-  const at = (x: number, y: number, z: number, turn = 0, sx = 1, sy = 1, sz = 1, lean = 0): THREE.Matrix4 =>
-    new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(lean, turn, lean * 0.6)), new THREE.Vector3(sx, sy, sz));
-  const solid = (geometry: THREE.BufferGeometry, material: THREE.Material, x: number, y: number, z: number, parent: THREE.Object3D = scene): THREE.Mesh => {
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.position.set(x, y, z);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    parent.add(mesh);
-    return mesh;
-  };
-
-  // ---- ground --------------------------------------------------------------
-  const groundGeometry = new THREE.PlaneGeometry(groundSize, groundSize, 120, 120);
-  groundGeometry.rotateX(-Math.PI / 2);
-  const gp = groundGeometry.attributes.position;
-  const groundColors = new Float32Array(gp.count * 3);
-  for (let i = 0; i < gp.count; i += 1) {
-    const p = paved(gp.getX(i), gp.getZ(i));
-    const vary = 0.82 + rand() * 0.3;
-    groundColors[i * 3] = (0.26 + p * 0.74) * vary;
-    groundColors[i * 3 + 1] = (0.36 + p * 0.64) * vary;
-    groundColors[i * 3 + 2] = (0.25 + p * 0.75) * vary;
+  // ---- terrain ------------------------------------------------------------
+  const size = 240;
+  const segs = quality === 'low' ? 150 : 220;
+  const ground = new THREE.PlaneGeometry(size, size, segs, segs).rotateX(-Math.PI / 2);
+  const pos = ground.attributes.position;
+  const colors = new Float32Array(pos.count * 3);
+  const c = new THREE.Color();
+  const grass = new THREE.Color(0x9fb06c);
+  const dryGrass = new THREE.Color(0xc5b77a);
+  const stone = new THREE.Color(0x8e8478);
+  const snow = new THREE.Color(0xf4f6fa);
+  const poolFloor = new THREE.Color(0x9fc9c0);
+  for (let i = 0; i < pos.count; i += 1) {
+    const x = pos.getX(i);
+    const z = pos.getZ(i);
+    const h = terrainHeight(x, z);
+    pos.setY(i, h);
+    const n = 0.5 + 0.5 * Math.sin(x * 0.5 + Math.cos(z * 0.4) * 2);
+    c.copy(grass).lerp(dryGrass, n * 0.55);
+    if (h > 4) c.lerp(stone, smooth(4, 14, h));
+    if (h > 26) c.lerp(snow, smooth(26, 36, h + Math.sin(x * 0.3) * 3));
+    if (h < -0.2) c.lerp(poolFloor, smooth(-0.2, -0.5, h));
+    colors[i * 3] = c.r;
+    colors[i * 3 + 1] = c.g;
+    colors[i * 3 + 2] = c.b;
   }
-  groundGeometry.setAttribute('color', new THREE.BufferAttribute(groundColors, 3));
-  const ground = new THREE.Mesh(groundGeometry, groundMaterial);
-  ground.receiveShadow = true;
-  scene.add(ground);
+  ground.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  ground.computeVertexNormals();
+  const terrain = new THREE.Mesh(ground, new THREE.MeshStandardMaterial({ map: groundTexture(kit), vertexColors: true, roughness: 0.95 }));
+  terrain.receiveShadow = true;
+  scene.add(terrain);
 
-  // ---- the outer wall ------------------------------------------------------
-  const wallHeights = [3.6, 4.6, 5.6, 6.8];
-  const wallSets: THREE.Matrix4[][] = wallHeights.map(() => []);
-  for (let side = 0; side < 4; side += 1) {
-    for (let i = -18; i < 18; i += 1) {
-      const along = i * 3 + 1.5;
-      if (side === 0 && Math.abs(along) < 10) continue; // the gate stands here
-      const which = Math.floor(rand() * wallHeights.length);
-      const h = wallHeights[which];
-      const out = HALF + 0.8 + (rand() - 0.5) * 0.3;
-      const x = side === 0 ? along : side === 1 ? along : side === 2 ? -out : out;
-      const z = side === 0 ? -out : side === 1 ? out : along;
-      wallSets[which].push(at(x, h / 2 - 0.1, z, (side < 2 ? 0 : Math.PI / 2) + (rand() - 0.5) * 0.05));
+  const obstacles: Circle[] = [];
+
+  // ---- rocks (one instanced mesh for every boulder and rim stone) ---------
+  const rockGeo = new THREE.DodecahedronGeometry(1, 1);
+  {
+    const p = rockGeo.attributes.position;
+    const rr = makeRng(3);
+    for (let i = 0; i < p.count; i += 1) {
+      const k = 0.85 + rr() * 0.3;
+      p.setXYZ(i, p.getX(i) * k, p.getY(i) * k * 0.8, p.getZ(i) * k);
     }
+    rockGeo.computeVertexNormals();
   }
-  wallHeights.forEach((h, i) => place(stoneBox(3.06, h, 1.7, i * 0.31), darkStone, wallSets[i]));
-  // Fallen blocks at the foot of the wall.
-  const fallen: THREE.Matrix4[] = [];
+  const rockMat = new THREE.MeshStandardMaterial({ map: rock, roughness: 0.9, color: 0xd8d0c4, flatShading: true });
+  const rockMatrices: THREE.Matrix4[] = [];
+  const m4 = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const e = new THREE.Euler();
+  const addRock = (x: number, z: number, s: number, sy: number): void => {
+    e.set(rand() * 0.4, rand() * Math.PI * 2, rand() * 0.4);
+    q.setFromEuler(e);
+    m4.compose(new THREE.Vector3(x, terrainHeight(x, z) + s * sy * 0.25, z), q, new THREE.Vector3(s, s * sy, s * (0.8 + rand() * 0.4)));
+    rockMatrices.push(m4.clone());
+  };
+
+  // ---- pools --------------------------------------------------------------
+  const pools: PoolSite[] = [];
+  for (const p of POOL_LIST) {
+    const count = Math.round(p.r * 5.5);
+    for (let i = 0; i < count; i += 1) {
+      const a = (i / count) * Math.PI * 2 + rand() * 0.1;
+      const d = p.r + 0.15 + rand() * 0.25;
+      addRock(p.x + Math.cos(a) * d, p.z + Math.sin(a) * d, 0.45 + rand() * 0.35, 0.7 + rand() * 0.4);
+    }
+    // Bigger stones behind the cairn for a backdrop.
+    for (let i = 0; i < 3; i += 1) {
+      const a = p.cairn + 0.9 + i * 0.45;
+      addRock(p.x + Math.cos(a) * (p.r + 1.2), p.z + Math.sin(a) * (p.r + 1.2), 0.9 + rand() * 0.5, 1.1);
+    }
+    const waterMaterial = new THREE.MeshStandardMaterial({ color: 0x7fd0c8, roughness: 0.08, metalness: 0.05, transparent: true, opacity: 0.86, emissive: 0x1a4a48, emissiveIntensity: 0.4 });
+    const water = new THREE.Mesh(new THREE.CircleGeometry(p.r + 0.1, 48).rotateX(-Math.PI / 2), waterMaterial);
+    water.position.set(p.x, WATER_LEVEL, p.z);
+    water.receiveShadow = true;
+    scene.add(water);
+    pools.push({ name: p.name, x: p.x, z: p.z, r: p.r, water, waterMaterial, cairnX: p.x + Math.cos(p.cairn) * (p.r + 0.95), cairnZ: p.z + Math.sin(p.cairn) * (p.r + 0.95) });
+    obstacles.push({ x: p.x, z: p.z, r: p.r + 0.35 });
+  }
+  const rippleOffsets: number[] = pools.map((_, i) => i * 0.3);
+
+  // Boulders scattered round the valley edge.
   for (let i = 0; i < 46; i += 1) {
-    const side = Math.floor(rand() * 4);
-    const along = (rand() * 2 - 1) * (HALF - 3);
-    const inset = HALF - 1.6 - rand() * 2.4;
-    if (side === 0 && Math.abs(along) < 8) continue;
-    const x = side < 2 ? along : side === 2 ? -inset : inset;
-    const z = side === 0 ? -inset : side === 1 ? inset : along;
-    fallen.push(at(x, 0.25 + rand() * 0.2, z, rand() * Math.PI, 1, 1, 1, (rand() - 0.5) * 0.5));
+    const a = rand() * Math.PI * 2;
+    const d = 22 + rand() * 16;
+    addRock(Math.cos(a) * d, Math.sin(a) * d, 0.8 + rand() * 1.8, 0.8 + rand() * 0.5);
   }
-  place(stoneBox(1.5, 0.8, 1.0, 0.4), darkStone, fallen);
 
-  // ---- ruined inner walls --------------------------------------------------
-  const runs: Array<{ x: number; z: number; length: number; northSouth: boolean }> = [
-    { x: -46, z: 14, length: 26, northSouth: false }, { x: 20, z: 12, length: 26, northSouth: false },
-    { x: -13, z: -34, length: 18, northSouth: true }, { x: 14, z: -36, length: 20, northSouth: true },
-    { x: -50, z: -20, length: 18, northSouth: false }, { x: 30, z: -24, length: 20, northSouth: false },
-    { x: -18, z: 22, length: 16, northSouth: true }, { x: 20, z: 24, length: 18, northSouth: true },
-    { x: -34, z: -46, length: 16, northSouth: false }, { x: 36, z: 36, length: 12, northSouth: true },
-  ];
-  const runHeights = [1.2, 2.5, 3.5];
-  const runSets: THREE.Matrix4[][] = runHeights.map(() => []);
-  for (const run of runs) {
-    for (let step = 0; step < run.length / 2; step += 1) {
-      if (rand() < 0.2) continue;
-      const which = rand() < 0.25 ? 0 : rand() < 0.55 ? 1 : 2;
-      const h = runHeights[which];
-      const x = run.northSouth ? run.x : run.x + step * 2 + 1;
-      const z = run.northSouth ? run.z + step * 2 + 1 : run.z;
-      if (paved(x, z) > 0.5) continue;
-      runSets[which].push(at(x, h / 2 - 0.05, z, (run.northSouth ? Math.PI / 2 : 0) + (rand() - 0.5) * 0.06));
-      const lx = run.northSouth ? 0.6 : 1;
-      const lz = run.northSouth ? 1 : 0.6;
-      blocks.push({ x0: x - lx, x1: x + lx, z0: z - lz, z1: z + lz });
+  // ---- hearth: where stones are warmed ------------------------------------
+  const hearthX = 0;
+  const hearthZ = 9.5;
+  for (let i = 0; i < 10; i += 1) {
+    const a = (i / 10) * Math.PI * 2;
+    addRock(hearthX + Math.cos(a) * 1.35, hearthZ + Math.sin(a) * 1.35, 0.38, 0.8);
+  }
+  obstacles.push({ x: hearthX, z: hearthZ, r: 1.5 });
+  const hy = terrainHeight(hearthX, hearthZ);
+  const embers = new THREE.Mesh(new THREE.CircleGeometry(1.15, 24).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x3a1a10, emissive: 0xff6a2a, emissiveIntensity: 1.4, roughness: 1 }));
+  embers.position.set(hearthX, hy + 0.12, hearthZ);
+  scene.add(embers);
+  const hearthLight = new THREE.PointLight(0xff8a4a, 6, 9, 1.6);
+  hearthLight.position.set(hearthX, hy + 1.1, hearthZ);
+  scene.add(hearthLight);
+  const stoneGeo = new THREE.SphereGeometry(0.28, 12, 8).scale(1, 0.62, 0.85);
+  const hearthStones: THREE.Mesh[] = [];
+  for (let i = 0; i < 4; i += 1) {
+    const a = (i / 4) * Math.PI * 2 + 0.4;
+    const s = new THREE.Mesh(stoneGeo, new THREE.MeshStandardMaterial({ map: rock, color: 0x6a6460, emissive: 0xff5a1a, emissiveIntensity: 0.8, roughness: 0.8 }));
+    s.position.set(hearthX + Math.cos(a) * 0.55, hy + 0.25, hearthZ + Math.sin(a) * 0.55);
+    s.castShadow = true;
+    scene.add(s);
+    hearthStones.push(s);
+  }
+
+  const rocks = new THREE.InstancedMesh(rockGeo, rockMat, rockMatrices.length);
+  rockMatrices.forEach((m, i) => rocks.setMatrixAt(i, m));
+  rocks.castShadow = true;
+  rocks.receiveShadow = true;
+  scene.add(rocks);
+
+  // ---- trees --------------------------------------------------------------
+  const trunkMat = new THREE.MeshStandardMaterial({ map: wood, color: 0x8a6a55, roughness: 0.9 });
+  const crownGeo = new THREE.IcosahedronGeometry(1, 1);
+  const mapleColors = [0xd9502e, 0xe8782f, 0xc23a2a, 0xf0a03a];
+  const mapleMats = mapleColors.map((col) => new THREE.MeshStandardMaterial({ color: col, roughness: 0.85, flatShading: true }));
+  const leafGreen = new THREE.MeshStandardMaterial({ color: 0x6f9a4a, roughness: 0.85, flatShading: true });
+  const leafGreen2 = new THREE.MeshStandardMaterial({ color: 0x86ad55, roughness: 0.85, flatShading: true });
+  const fruitMat = new THREE.MeshStandardMaterial({ color: 0xffcf3a, roughness: 0.55, emissive: 0x402a00, emissiveIntensity: 0.3 });
+  const fruitGeo = new THREE.SphereGeometry(0.2, 12, 8);
+
+  const makeTree = (x: number, z: number, scale: number, crowns: THREE.MeshStandardMaterial[]): THREE.Group => {
+    const g = new THREE.Group();
+    const y = terrainHeight(x, z);
+    g.position.set(x, y, z);
+    const trunkH = 2.2 * scale;
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.16 * scale, 0.3 * scale, trunkH, 7), trunkMat);
+    trunk.position.y = trunkH / 2;
+    trunk.rotation.z = (rand() - 0.5) * 0.15;
+    trunk.castShadow = true;
+    g.add(trunk);
+    const n = 5;
+    for (let i = 0; i < n; i += 1) {
+      const a = (i / n) * Math.PI * 2 + rand();
+      const d = i === 0 ? 0 : 0.9 * scale;
+      const crown = new THREE.Mesh(crownGeo, crowns[Math.floor(rand() * crowns.length)]);
+      const s = (i === 0 ? 1.45 : 0.95 + rand() * 0.35) * scale;
+      crown.scale.set(s, s * 0.85, s);
+      crown.position.set(Math.cos(a) * d, trunkH + (i === 0 ? 0.6 : 0.1 + rand() * 0.5) * scale, Math.sin(a) * d);
+      crown.castShadow = true;
+      crown.receiveShadow = true;
+      g.add(crown);
+    }
+    scene.add(g);
+    obstacles.push({ x, z, r: 0.45 * scale });
+    return g;
+  };
+
+  const maples: Circle[] = [];
+  const maplePlaces: Array<[number, number, number]> = [[-15, -9, 1.25], [13, -13, 1.3], [-18, 9, 1.1], [17, 12, 1.15], [-5, -16, 1.0], [6, -17, 1.05], [-13, 15, 1.0]];
+  for (const [x, z, s] of maplePlaces) {
+    makeTree(x, z, s, mapleMats);
+    maples.push({ x, z, r: 3.6 * s });
+  }
+
+  const yuzu: YuzuTree[] = [];
+  const yuzuPlaces: Array<[number, number]> = [[-15, -2], [16, -4], [-7, 15], [8, 14]];
+  for (const [x, z] of yuzuPlaces) {
+    const g = makeTree(x, z, 0.85, [leafGreen, leafGreen2]);
+    const fruits: THREE.Mesh[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      const a = (i / 5) * Math.PI * 2 + 0.3;
+      const f = new THREE.Mesh(fruitGeo, fruitMat);
+      f.position.set(Math.cos(a) * 1.1, 1.9 + (i % 2) * 0.5, Math.sin(a) * 1.1);
+      f.castShadow = true;
+      g.add(f);
+      fruits.push(f);
+    }
+    yuzu.push({ x, z, fruits });
+  }
+
+  // Pines on the slopes, instanced.
+  const pineCount = quality === 'low' ? 140 : quality === 'medium' ? 240 : 340;
+  const pineGeo = new THREE.ConeGeometry(1, 3, 7).translate(0, 1.5, 0);
+  const pines = new THREE.InstancedMesh(pineGeo, new THREE.MeshStandardMaterial({ color: 0x3f5f3c, roughness: 0.9, flatShading: true }), pineCount * 2);
+  let pi = 0;
+  for (let i = 0; i < pineCount; i += 1) {
+    const a = rand() * Math.PI * 2;
+    const d = 27 + Math.pow(rand(), 0.8) * 60;
+    const x = Math.cos(a) * d;
+    const z = Math.sin(a) * d;
+    const h = terrainHeight(x, z);
+    if (h > 30) continue;
+    const s = 1.2 + rand() * 1.6;
+    for (let k = 0; k < 2; k += 1) {
+      m4.compose(new THREE.Vector3(x, h + k * s * 1.3 - 0.3, z), q.identity(), new THREE.Vector3(s * (1 - k * 0.3), s * (1 - k * 0.15), s * (1 - k * 0.3)));
+      pines.setMatrixAt(pi, m4);
+      pi += 1;
     }
   }
-  runHeights.forEach((h, i) => place(stoneBox(2.04, h, 1.15, 0.2 + i * 0.27), stone, runSets[i]));
+  pines.count = pi;
+  pines.castShadow = true;
+  scene.add(pines);
 
-  // ---- pillars and arches --------------------------------------------------
-  const pillar = (shaft: number, capital: boolean): THREE.BufferGeometry => {
-    const parts: THREE.BufferGeometry[] = [stoneBox(1.5, 0.4, 1.5).translate(0, 0.2, 0), stoneCylinder(0.5, 0.56, shaft, 14).translate(0, 0.4 + shaft / 2, 0)];
-    if (capital) parts.push(stoneBox(1.4, 0.36, 1.4, 0.5).translate(0, 0.4 + shaft + 0.18, 0));
-    return mergeGeometries(parts) as THREE.BufferGeometry;
-  };
-  const pillarSets: THREE.Matrix4[][] = [[], [], []];
-  const fullAt: Array<{ x: number; z: number }> = [];
-  const addPillar = (x: number, z: number, kind: number) => {
-    pillarSets[kind].push(at(x, 0, z, rand() * 0.2));
-    circles.push({ x, z, r: 0.85 });
-    if (kind === 2) fullAt.push({ x, z });
-  };
-  const ring: number[] = [];
-  for (let i = 0; i < 12; i += 1) {
-    const kind = rand() < 0.68 ? 2 : rand() < 0.5 ? 1 : 0;
-    ring.push(kind);
-    const a = ((i + 0.5) / 12) * Math.PI * 2;
-    addPillar(Math.cos(a) * 12, Math.sin(a) * 12, kind);
+  // Grass tufts.
+  const tuftCount = quality === 'low' ? 300 : quality === 'medium' ? 700 : 1200;
+  const tufts = new THREE.InstancedMesh(new THREE.ConeGeometry(0.08, 0.5, 4).translate(0, 0.25, 0), new THREE.MeshStandardMaterial({ color: 0x8fa35a, roughness: 1 }), tuftCount);
+  let ti = 0;
+  for (let i = 0; i < tuftCount; i += 1) {
+    const x = (rand() - 0.5) * 50;
+    const z = (rand() - 0.5) * 50;
+    let ok = true;
+    for (const p of POOL_LIST) if (Math.hypot(x - p.x, z - p.z) < p.r + 0.8) ok = false;
+    if (!ok || Math.hypot(x - hearthX, z - hearthZ) < 2) continue;
+    e.set((rand() - 0.5) * 0.5, rand() * 3, (rand() - 0.5) * 0.5);
+    q.setFromEuler(e);
+    const s = 0.6 + rand() * 0.9;
+    m4.compose(new THREE.Vector3(x, terrainHeight(x, z), z), q, new THREE.Vector3(s, s, s));
+    tufts.setMatrixAt(ti, m4);
+    ti += 1;
   }
-  const ringArches: THREE.Matrix4[] = [];
-  for (let i = 0; i < 12; i += 1) {
-    const next = (i + 1) % 12;
-    if (ring[i] !== 2 || ring[next] !== 2 || next % 3 === 0) continue;
-    const a = ((i + 1) / 12) * Math.PI * 2;
-    const r = 12 * Math.cos(Math.PI / 12);
-    ringArches.push(at(Math.cos(a) * r, 6.0, Math.sin(a) * r, -a + Math.PI / 2));
-  }
-  place(archGeometry(7.5, 1.9, 1.1), stone, ringArches);
-  const pathArches: THREE.Matrix4[] = [];
-  for (const z of [36, 28, 20, -20, -28, -36, -44]) {
-    const left = rand() < 0.75 ? 2 : 1;
-    const right = rand() < 0.75 ? 2 : 1;
-    addPillar(-5.6, z, left);
-    addPillar(5.6, z, right);
-    if (left === 2 && right === 2 && rand() < 0.8) pathArches.push(at(0, 6.0, z, 0));
-  }
-  place(archGeometry(12.6, 2.2, 1.1), stone, pathArches);
-  for (let i = 0; i < 14; i += 1) {
-    const x = (rand() * 2 - 1) * (HALF - 6);
-    const z = (rand() * 2 - 1) * (HALF - 6);
-    if (paved(x, z) > 0.1 || Math.hypot(x, z) < 18) continue;
-    addPillar(x, z, Math.floor(rand() * 3));
-  }
-  place(pillar(0.9, false), stone, pillarSets[0]);
-  place(pillar(2.9, false), stone, pillarSets[1]);
-  place(pillar(5.24, true), stone, pillarSets[2]);
+  tufts.count = ti;
+  tufts.receiveShadow = true;
+  scene.add(tufts);
 
-  // ---- dead trees, rocks, grass, the dark line of cypresses outside -------
-  const clear = (x: number, z: number, room: number): boolean => {
-    if (paved(x, z) > 0.15) return false;
-    for (const c of circles) if (Math.hypot(x - c.x, z - c.z) < c.r + room) return false;
-    for (const b of blocks) if (x > b.x0 - room && x < b.x1 + room && z > b.z0 - room && z < b.z1 + room) return false;
-    return true;
-  };
-  const treeSets: THREE.Matrix4[][] = [[], [], []];
-  for (let i = 0; i < 60 && treeSets[0].length + treeSets[1].length + treeSets[2].length < 30; i += 1) {
-    const x = (rand() * 2 - 1) * (HALF - 4);
-    const z = (rand() * 2 - 1) * (HALF - 4);
-    if (!clear(x, z, 2.2)) continue;
-    const s = 0.85 + rand() * 0.6;
-    treeSets[i % 3].push(at(x, -0.05, z, rand() * Math.PI * 2, s, s, s));
-    circles.push({ x, z, r: 0.45 * s });
-  }
-  treeSets.forEach((set, i) => place(treeGeometry(100 + i * 7), bark, set, true, 0.25));
-
-  const rocks: THREE.Matrix4[] = [];
-  for (let i = 0; i < 170 * detail + 40; i += 1) {
-    const x = (rand() * 2 - 1) * (HALF - 2);
-    const z = (rand() * 2 - 1) * (HALF - 2);
-    if (paved(x, z) > 0.6) continue;
-    const s = 0.4 + rand() * 0.9;
-    rocks.push(at(x, 0.05 * s, z, rand() * 6, s * (0.7 + rand() * 0.8), s * 0.6, s * (0.7 + rand() * 0.6), rand()));
-  }
-  place(new THREE.DodecahedronGeometry(0.4, 0), stone, rocks, true, 0.4);
-
-  const windTime = { value: 0 };
-  const blade = new THREE.PlaneGeometry(0.95, 0.62);
-  blade.translate(0, 0.31, 0);
-  // Six blades: three planes, each with a twin facing the other way, so no side is ever unlit.
-  const tuft = mergeGeometries([0, 1, 2, 3, 4, 5].map((k) => blade.clone().rotateY((k * Math.PI) / 3))) as THREE.BufferGeometry;
-  const tuftNormals = tuft.attributes.normal;
-  for (let i = 0; i < tuftNormals.count; i += 1) tuftNormals.setXYZ(i, 0, 1, 0);
-  const grassMaterial = new THREE.MeshLambertMaterial({ map: grassTexture(kit, 9), alphaTest: 0.4 });
-  grassMaterial.onBeforeCompile = (shader) => {
-    shader.uniforms.uTime = windTime;
-    shader.vertexShader = `uniform float uTime;\n${shader.vertexShader}`.replace(
-      '#include <begin_vertex>',
-      '#include <begin_vertex>\n  float sway = sin(uTime * 1.7 + instanceMatrix[3][0] * 0.31 + instanceMatrix[3][2] * 0.23) * 0.16 * position.y;\n  transformed.x += sway;\n  transformed.z += sway * 0.5;',
-    );
-  };
-  const tufts: THREE.Matrix4[] = [];
-  const wanted = Math.floor(5200 * detail);
-  for (let i = 0; i < wanted * 3 && tufts.length < wanted; i += 1) {
-    const x = (rand() * 2 - 1) * (HALF - 1);
-    const z = (rand() * 2 - 1) * (HALF - 1);
-    const p = paved(x, z);
-    if (p > 0.75 || (p > 0.2 && rand() < 0.7)) continue;
-    const s = 0.55 + rand() * 0.95;
-    tufts.push(at(x, 0, z, rand() * Math.PI, s, s * (0.7 + rand() * 0.7), s));
-  }
-  const grass = place(tuft, grassMaterial, tufts, false, 0.45);
-  if (grass) grass.receiveShadow = true;
-
-  const cypress: THREE.Matrix4[] = [];
-  for (let i = 0; i < 130; i += 1) {
-    const side = i % 4;
-    const along = (rand() * 2 - 1) * (HALF + 14);
-    const out = HALF + 5 + rand() * 16;
-    if (side === 0 && Math.abs(along) < 9) continue; // keep the road beyond the gate clear
-    const s = 0.7 + rand() * 0.9;
-    cypress.push(at(side < 2 ? along : side === 2 ? -out : out, 7 * s - 0.5, side === 0 ? -out : side === 1 ? out : along, rand() * 6, s, s, s));
-  }
-  place(new THREE.ConeGeometry(2.6, 14, 7), new THREE.MeshLambertMaterial({ color: 0x070b0d }), cypress, false, 0);
-
-  // ---- the six braziers ----------------------------------------------------
-  const flameMap = flameTexture(kit);
-  const glowMap = glowTexture(kit);
-  const pedestal = mergeGeometries([
-    stoneCylinder(1.05, 1.2, 0.36, 8).translate(0, 0.18, 0),
-    stoneCylinder(0.8, 0.9, 0.2, 8).translate(0, 0.46, 0),
-    stoneCylinder(0.38, 0.46, 0.8, 10).translate(0, 0.96, 0),
-  ]) as THREE.BufferGeometry;
-  const bowlProfile = [[0.2, 0], [0.5, 0.06], [0.74, 0.24], [0.82, 0.44], [0.76, 0.44], [0.66, 0.28], [0.4, 0.14], [0, 0.12]].map(([r, y]) => new THREE.Vector2(r, y));
-  const bowl = new THREE.LatheGeometry(bowlProfile, 20);
-  const coalGeometry = new THREE.CircleGeometry(0.68, 16);
-  coalGeometry.rotateX(-Math.PI / 2);
-  const braziers: Brazier[] = BRAZIER_SPOTS.map(([x, z], index) => {
-    const group = new THREE.Group();
-    group.position.set(x, 0, z);
-    group.rotation.y = index * 0.7;
-    scene.add(group);
-    solid(pedestal, stone, 0, 0, 0, group);
-    solid(bowl, iron, 0, 1.36, 0, group);
-    const coals = new THREE.MeshStandardMaterial({ color: 0x0c0a09, emissive: 0xff5a1e, emissiveIntensity: 0.2, roughness: 1 });
-    const bed = new THREE.Mesh(coalGeometry, coals);
-    bed.position.y = 1.7;
-    group.add(bed);
-    // The fire: one tongue at the base and a column of soft blobs that rise, shrink and redden.
-    const flames: THREE.Sprite[] = [];
-    for (let f = 0; f < 8; f += 1) {
-      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: f === 0 ? flameMap : glowMap, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0 }));
-      sprite.position.set(0, 2.0, 0);
-      if (f === 0) sprite.center.set(0.5, 0.18);
-      group.add(sprite);
-      flames.push(sprite);
+  // ---- stepping stones from the gate ---------------------------------------
+  const gate = { x: 0, z: 23 };
+  const stepGeo = new THREE.CylinderGeometry(0.55, 0.6, 0.16, 9);
+  const steps = new THREE.InstancedMesh(stepGeo, new THREE.MeshStandardMaterial({ map: rock, color: 0xcfc6b6, roughness: 0.95 }), 40);
+  let si = 0;
+  const path: Array<[number, number, number, number]> = [[0, 22, 0, 12], [0, 7, 0, -2.5], [-1.5, 6, -7, 3.5], [1.5, 6, 7, 4]];
+  for (const [x0, z0, x1, z1] of path) {
+    const len = Math.hypot(x1 - x0, z1 - z0);
+    const n = Math.floor(len / 1.25);
+    for (let i = 0; i <= n && si < 40; i += 1) {
+      const t = i / Math.max(1, n);
+      const x = x0 + (x1 - x0) * t + (rand() - 0.5) * 0.3;
+      const z = z0 + (z1 - z0) * t;
+      m4.compose(new THREE.Vector3(x, terrainHeight(x, z) + 0.03, z), q.setFromEuler(e.set(0, rand() * 3, 0)), new THREE.Vector3(1, 1, 0.85));
+      steps.setMatrixAt(si, m4);
+      si += 1;
     }
-    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowMap, color: 0xff8a3a, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0 }));
-    halo.position.set(0, 2.3, 0);
-    halo.scale.set(7, 7, 1);
-    group.add(halo);
-    const light = new THREE.PointLight(0xff8f3c, 0, 46, 1.6);
-    light.position.set(x, 3.0, z);
-    scene.add(light);
-    circles.push({ x, z, r: 1.2 });
-    return { x, z, lit: false, glow: 0, light, flames, halo, coals };
+  }
+  steps.count = si;
+  steps.receiveShadow = true;
+  scene.add(steps);
+
+  // ---- the gate -----------------------------------------------------------
+  const gateMat = new THREE.MeshStandardMaterial({ color: 0xb8492f, roughness: 0.7 });
+  const gy = terrainHeight(gate.x, gate.z);
+  for (const side of [-1, 1]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 3.6, 10), gateMat);
+    post.position.set(gate.x + side * 1.7, gy + 1.8, gate.z);
+    post.castShadow = true;
+    scene.add(post);
+    obstacles.push({ x: gate.x + side * 1.7, z: gate.z, r: 0.3 });
+  }
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.26, 0.36), new THREE.MeshStandardMaterial({ color: 0x3a2a22, roughness: 0.8 }));
+  beam.position.set(gate.x, gy + 3.75, gate.z);
+  beam.castShadow = true;
+  scene.add(beam);
+  const beam2 = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.18, 0.24), gateMat);
+  beam2.position.set(gate.x, gy + 3.1, gate.z);
+  scene.add(beam2);
+
+  // ---- bamboo fence along the edge ----------------------------------------
+  const fenceGeo = new THREE.CylinderGeometry(0.07, 0.07, 1.4, 6).translate(0, 0.7, 0);
+  const fence = new THREE.InstancedMesh(fenceGeo, new THREE.MeshStandardMaterial({ color: 0xb7a35f, roughness: 0.7 }), 400);
+  let fi = 0;
+  for (let a = 0; a < Math.PI * 2 && fi < 400; a += 0.0165) {
+    const x = Math.cos(a) * (BOUNDS + 1.4);
+    const z = Math.sin(a) * (BOUNDS + 1.4);
+    if (Math.abs(x - gate.x) < 2.3 && z > 0) continue;
+    m4.compose(new THREE.Vector3(x, terrainHeight(x, z) - 0.1, z), q.identity(), new THREE.Vector3(1, 0.8 + 0.3 * Math.sin(a * 37), 1));
+    fence.setMatrixAt(fi, m4);
+    fi += 1;
+  }
+  fence.count = fi;
+  fence.castShadow = true;
+  scene.add(fence);
+
+  // ---- stone lanterns, lit at dusk ----------------------------------------
+  const lanternMat = new THREE.MeshStandardMaterial({ map: rock, color: 0xc9c0b0, roughness: 0.9 });
+  const lampMat = new THREE.MeshStandardMaterial({ color: 0xfff0d0, emissive: 0xffb060, emissiveIntensity: 0 });
+  const lanternLights: THREE.PointLight[] = [];
+  const lanternPlaces: Array<[number, number]> = [[-5.5, -4], [5.5, -4], [-6, 7], [6, 8]];
+  lanternPlaces.forEach(([x, z], i) => {
+    const y = terrainHeight(x, z);
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.45, 0.3, 6), lanternMat);
+    base.position.y = 0.15;
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.16, 0.9, 6), lanternMat);
+    pole.position.y = 0.75;
+    const box = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.45, 0.5), lampMat);
+    box.position.y = 1.42;
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(0.55, 0.42, 4), lanternMat);
+    roof.position.y = 1.85;
+    roof.rotation.y = Math.PI / 4;
+    for (const part of [base, pole, box, roof]) { part.castShadow = true; g.add(part); }
+    scene.add(g);
+    obstacles.push({ x, z, r: 0.45 });
+    if (i < (quality === 'low' ? 2 : 4)) {
+      const l = new THREE.PointLight(0xffb060, 0, 8, 1.8);
+      l.position.set(x, y + 1.45, z);
+      scene.add(l);
+      lanternLights.push(l);
+    }
   });
 
-  // ---- the bell at the centre ---------------------------------------------
-  solid(stoneCylinder(2.0, 2.2, 0.5, 8), stone, 0, 0.25, 0);
-  for (const [px, pz] of [[-1.35, -1.35], [1.35, -1.35], [-1.35, 1.35], [1.35, 1.35]]) solid(stoneBox(0.45, 4.6, 0.45, px * 0.2), stone, px, 2.8, pz);
-  solid(stoneBox(3.5, 0.4, 0.5), stone, 0, 5.2, -1.35);
-  solid(stoneBox(3.5, 0.4, 0.5, 0.3), stone, 0, 5.2, 1.35);
-  solid(stoneBox(0.4, 0.4, 3.2, 0.6), slate, 0, 5.3, 0);
-  const roof = solid(new THREE.ConeGeometry(3.0, 1.9, 4), slate, 0, 6.35, 0);
-  roof.rotation.y = Math.PI / 4;
-  const bellPivot = new THREE.Group();
-  bellPivot.position.set(0, 5.1, 0);
-  scene.add(bellPivot);
-  const bellProfile = [[0.03, 0], [0.26, -0.06], [0.4, -0.28], [0.47, -0.7], [0.6, -1.02], [0.78, -1.16], [0.7, -1.16], [0.5, -0.98]].map(([r, y]) => new THREE.Vector2(r, y));
-  const bellMesh = solid(new THREE.LatheGeometry(bellProfile, 24), bronze, 0, 0, 0, bellPivot);
-  (bellMesh.material as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
-  solid(new THREE.SphereGeometry(0.13, 10, 8), iron, 0, -1.12, 0, bellPivot);
-  circles.push({ x: 0, z: 0, r: 2.25 });
-
-  // ---- the gate ------------------------------------------------------------
-  const gz = -HALF - 0.8;
-  for (const side of [-1, 1]) {
-    solid(stoneBox(5, 11, 4.4, side * 0.3 + 0.5), darkStone, side * 7, 5.4, gz);
-    for (let c = 0; c < 3; c += 1) solid(stoneBox(1.1, 1.1, 4.4, c * 0.2), darkStone, side * 7 + (c - 1) * 1.9, 11.4, gz);
-    solid(stoneBox(3, 5.6, 1.7), darkStone, side * 10.3, 2.7, gz);
-    blocks.push({ x0: side * 7 - 2.6, x1: side * 7 + 2.6, z0: gz - 2.4, z1: gz + 2.4 });
-  }
-  const gateArch = solid(archGeometry(9.2, 3.2, 3.0), darkStone, 0, 6.4, gz);
-  gateArch.castShadow = true;
-  solid(stoneBox(9.2, 2.8, 3.0, 0.7), darkStone, 0, 10.9, gz);
-  const portcullis = new THREE.Group();
-  portcullis.position.set(0, 0, gz);
-  scene.add(portcullis);
-  const bars: THREE.BufferGeometry[] = [];
-  for (let i = -4; i <= 4; i += 1) bars.push(new THREE.CylinderGeometry(0.09, 0.09, 6.6, 6).translate(i * 0.95, 3.3, 0));
-  for (let i = 0; i < 4; i += 1) bars.push(new THREE.CylinderGeometry(0.07, 0.07, 8.4, 6).rotateZ(Math.PI / 2).translate(0, 0.9 + i * 1.7, 0));
-  for (let i = -4; i <= 4; i += 1) bars.push(new THREE.ConeGeometry(0.14, 0.4, 6).rotateX(Math.PI).translate(i * 0.95, -0.1, 0));
-  solid(mergeGeometries(bars) as THREE.BufferGeometry, iron, 0, 0.3, 0, portcullis);
-  const beyond = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowMap, color: 0xa9c8ff, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0, fog: false }));
-  beyond.position.set(0, 4, gz - 7);
-  beyond.scale.set(22, 16, 1);
-  scene.add(beyond);
-  const gateLight = new THREE.PointLight(0xa9c8ff, 0, 40, 1.5);
-  gateLight.position.set(0, 4, gz + 3);
-  scene.add(gateLight);
-
-  // ---- mist ----------------------------------------------------------------
-  const mistMap = mistTexture(kit, 77);
-  const mist: Array<{ sprite: THREE.Sprite; drift: number; base: number }> = [];
-  for (let i = 0; i < Math.floor(34 * detail) + 6; i += 1) {
-    const material = new THREE.SpriteMaterial({ map: mistMap, color: 0x8ea6d0, transparent: true, opacity: 0.05 + rand() * 0.06, depthWrite: false });
-    const sprite = new THREE.Sprite(material);
-    sprite.position.set((rand() * 2 - 1) * HALF, 1 + rand() * 1.6, (rand() * 2 - 1) * HALF);
-    const w = 16 + rand() * 16;
-    sprite.scale.set(w, w * 0.34, 1);
-    sprite.renderOrder = 3;
-    scene.add(sprite);
-    mist.push({ sprite, drift: 0.25 + rand() * 0.5, base: material.opacity });
+  // ---- distant peaks, flat cut-outs beyond the terrain for depth -----------
+  const peakMat = new THREE.MeshBasicMaterial({ color: 0x8fa0b8, fog: true });
+  for (let i = 0; i < 9; i += 1) {
+    const a = (i / 9) * Math.PI * 2 + 0.3;
+    const peak = new THREE.Mesh(new THREE.ConeGeometry(40 + rand() * 30, 70 + rand() * 50, 5), peakMat);
+    peak.position.set(Math.cos(a) * 150, 20, Math.sin(a) * 150);
+    peak.rotation.y = rand() * 3;
+    scene.add(peak);
   }
 
-  let gateTarget = 0;
-  let bellSwing = 0;
-  let bellPhase = 0;
-  const horizon = skyMaterial.uniforms.uHorizon.value as THREE.Color;
+  // ---- the day ------------------------------------------------------------
+  const ca = new THREE.Color();
+  const cb = new THREE.Color();
+  const lerpHex = (out: THREE.Color, a: number, b: number, t: number): THREE.Color => out.copy(ca.set(a)).lerp(cb.set(b), t);
+  const fogColor = new THREE.Color();
+  let dusk = 0;
 
-  const world: World = {
-    braziers,
-    lanternLight,
-    hollowLight,
-    gateOpen: 0,
-    warmth: 0,
-    setGate(open) { gateTarget = open ? 1 : 0; },
-    toll() { bellSwing = 1; bellPhase = 0; },
-    resolve(position, radius) {
-      for (let pass = 0; pass < 2; pass += 1) {
-        for (const c of circles) {
-          const dx = position.x - c.x;
-          const dz = position.z - c.z;
-          const reach = c.r + radius;
-          const d2 = dx * dx + dz * dz;
-          if (d2 < reach * reach && d2 > 0.000001) {
-            const d = Math.sqrt(d2);
-            position.x = c.x + (dx / d) * reach;
-            position.z = c.z + (dz / d) * reach;
-          }
-        }
-        for (const b of blocks) {
-          const nx = Math.max(b.x0, Math.min(b.x1, position.x));
-          const nz = Math.max(b.z0, Math.min(b.z1, position.z));
-          const dx = position.x - nx;
-          const dz = position.z - nz;
-          const d2 = dx * dx + dz * dz;
-          if (d2 >= radius * radius) continue;
-          if (d2 > 0.000001) {
-            const d = Math.sqrt(d2);
-            position.x = nx + (dx / d) * radius;
-            position.z = nz + (dz / d) * radius;
-          } else {
-            // Inside the block: leave by the nearest face.
-            const left = position.x - b.x0;
-            const right = b.x1 - position.x;
-            const back = position.z - b.z0;
-            const front = b.z1 - position.z;
-            const least = Math.min(left, right, back, front);
-            if (least === left) position.x = b.x0 - radius;
-            else if (least === right) position.x = b.x1 + radius;
-            else if (least === back) position.z = b.z0 - radius;
-            else position.z = b.z1 + radius;
-          }
-        }
-      }
-      const edge = HALF - 0.4 - radius;
-      position.x = Math.max(-edge, Math.min(edge, position.x));
-      position.z = Math.min(edge, position.z);
-      // The gateway is the only way through the north wall, and only once it is open.
-      const inGateway = Math.abs(position.x) < 3.6 && world.gateOpen > 0.9;
-      if (!inGateway) position.z = Math.max(-edge, position.z);
-      else if (position.z < -edge) position.x = Math.max(-3.4, Math.min(3.4, position.x));
-    },
-    reset() {
-      for (const b of braziers) { b.lit = false; b.glow = 0; }
-      gateTarget = 0;
-      world.gateOpen = 0;
-      bellSwing = 0;
-      hollowLight.intensity = 0;
-    },
-    update(dt, time, focus, camera) {
-      windTime.value = time;
-      skyMaterial.uniforms.uTime.value = time;
-      sky.position.copy(camera.position);
-      moon.position.copy(focus).addScaledVector(MOON, 80);
-      moon.target.position.copy(focus);
-
-      let burning = 0;
-      braziers.forEach((b, index) => {
-        b.glow += ((b.lit ? 1 : 0) - b.glow) * Math.min(1, dt * (b.lit ? 2.2 : 1.2));
-        burning += b.glow;
-        const flick = 0.86 + Math.sin(time * 11 + index * 2.1) * 0.07 + Math.sin(time * 23.3 + index) * 0.05 + Math.sin(time * 5.1 + index * 4) * 0.04;
-        b.light.intensity = b.glow * 150 * flick;
-        b.coals.emissiveIntensity = 0.22 + Math.sin(time * 1.3 + index) * 0.06 + b.glow * 4;
-        b.halo.material.opacity = b.glow * 0.16 * flick;
-        b.flames.forEach((sprite, f) => {
-          if (f === 0) {
-            const wave = Math.sin(time * 9 + index * 1.7);
-            sprite.scale.set(1.0 + wave * 0.1, 1.35 + wave * 0.25 + Math.sin(time * 17) * 0.12, 1);
-            sprite.position.set(Math.sin(time * 4 + index) * 0.05, 1.72, 0);
-            sprite.material.color.setRGB(2.6, 1.6, 0.5);
-            sprite.material.opacity = b.glow * 0.5;
-            return;
-          }
-          const cycle = time * (0.85 + f * 0.06) + f / 7 + index * 0.37;
-          const p = cycle - Math.floor(cycle);
-          const lane = Math.sin(Math.floor(cycle) * 7.3 + f * 12.9);
-          const size = (1.25 - p * 0.95) * (0.5 + b.glow * 0.5);
-          sprite.scale.set(size, size * 1.25, 1);
-          sprite.position.set(lane * 0.26 * (1 - p * 0.4) + Math.sin(time * 5 + f) * 0.04, 1.8 + p * 1.55, Math.cos(Math.floor(cycle) * 3.1 + f) * 0.2);
-          sprite.material.color.setRGB(2.3 - p * 0.6, 1.25 - p * 1.0, 0.32 - p * 0.28);
-          sprite.material.opacity = b.glow * Math.min(1, p * 7) * (1 - p) * 0.95;
-        });
-      });
-      world.warmth = burning / braziers.length;
-      fog.color.copy(coldFog).lerp(warmFog, world.warmth);
-      (scene.background as THREE.Color).copy(fog.color);
-      horizon.copy(fog.color);
-      fog.density = 0.019 - world.warmth * 0.003;
-      hemi.intensity = 0.62 + world.warmth * 0.45;
-
-      world.gateOpen += (gateTarget - world.gateOpen) * Math.min(1, dt * 0.9);
-      if (Math.abs(gateTarget - world.gateOpen) < 0.02) world.gateOpen = gateTarget;
-      portcullis.position.y = world.gateOpen * 5.6;
-      beyond.material.opacity = world.gateOpen * 0.5;
-      gateLight.intensity = world.gateOpen * 220;
-
-      if (bellSwing > 0.001) {
-        bellPhase += dt * 4.2;
-        bellSwing *= Math.max(0, 1 - dt * 0.55);
-        bellPivot.rotation.z = Math.sin(bellPhase) * 0.42 * bellSwing;
-      }
-      for (const m of mist) {
-        m.sprite.position.x += m.drift * dt;
-        if (m.sprite.position.x > HALF + 10) m.sprite.position.x = -HALF - 10;
-        const near = Math.hypot(m.sprite.position.x - camera.position.x, m.sprite.position.z - camera.position.z);
-        m.sprite.material.opacity = m.base * Math.min(1, Math.max(0, (near - 5) / 10));
-      }
-    },
+  const setDay = (t: number): void => {
+    const day = Math.max(0, Math.min(1, t));
+    let k = 0;
+    while (k < DAY.length - 2 && day > DAY[k + 1].t) k += 1;
+    const a = DAY[k];
+    const b = DAY[k + 1];
+    const f = (day - a.t) / (b.t - a.t);
+    const elev = a.elev + (b.elev - a.elev) * f;
+    const az = a.az + (b.az - a.az) * f;
+    const dir = new THREE.Vector3(Math.cos(elev) * Math.sin(az), Math.sin(elev), Math.cos(elev) * Math.cos(az) * -1);
+    sun.position.copy(dir).multiplyScalar(70);
+    sun.target.position.set(0, 0, 0);
+    lerpHex(sun.color, a.sun, b.sun, f);
+    sun.intensity = a.sunI + (b.sunI - a.sunI) * f;
+    lerpHex(hemi.color, a.hemi, b.hemi, f);
+    hemi.intensity = a.hemiI + (b.hemiI - a.hemiI) * f;
+    lerpHex(skyUniforms.uZenith.value, a.zenith, b.zenith, f);
+    lerpHex(skyUniforms.uHorizon.value, a.horizon, b.horizon, f);
+    skyUniforms.uSunDir.value.copy(dir);
+    skyUniforms.uSunColor.value.copy(sun.color);
+    lerpHex(fogColor, a.fog, b.fog, f);
+    if (scene.fog instanceof THREE.Fog) scene.fog.color.copy(fogColor);
+    if (scene.background instanceof THREE.Color) scene.background.copy(fogColor);
+    peakMat.color.copy(fogColor).lerp(skyUniforms.uZenith.value, 0.35).multiplyScalar(0.92);
+    dusk = smooth(0.7, 0.98, day);
   };
-  return world;
+  setDay(0);
+
+  let flicker = 0;
+  const animate = (dt: number, time: number): void => {
+    flicker += dt;
+    hearthLight.intensity = 5.5 + Math.sin(flicker * 9) * 0.6 + Math.sin(flicker * 23) * 0.4;
+    lampMat.emissiveIntensity = dusk * 2.2;
+    for (const l of lanternLights) l.intensity = dusk * (5 + Math.sin(time * 7 + l.position.x) * 0.3);
+    pools.forEach((p, i) => {
+      rippleOffsets[i] += dt * 0.02;
+    });
+  };
+
+  return {
+    height: terrainHeight,
+    pools,
+    yuzu,
+    maples,
+    hearth: { x: hearthX, z: hearthZ, stones: hearthStones, light: hearthLight },
+    gate,
+    obstacles,
+    bounds: BOUNDS,
+    waterLevel: WATER_LEVEL,
+    setDay,
+    animate,
+    sun,
+  };
 }

@@ -68,3 +68,104 @@ Read [TEMPLATE_RULES.md](TEMPLATE_RULES.md) first. In short:
   TEMPLATE_RULES.md has the list, and `npm run build` runs the same reading.
 - The game is scored for quality on the lines its brief names (for an adventure:
   world, play, feel, sound, presentation, fit) and must reach the bar on every one.
+
+## Capybara Springs (the game in `src/game`)
+
+Look after a mountain hot spring for capybaras through one autumn day. Pick yuzu from the
+four trees and tip them into the pools (Carry: E, controller X, touch "Carry"). Carry warm
+stones from the hearth to the pool rims to keep the water warm. Rake the maple leaves that
+blow in (Rake: F or left mouse, right trigger, touch "Rake"). Hurry (Shift, B) gives a short
+burst of speed. The warmer, fruitier and tidier the spring, the more capybaras wander in.
+
+- **Win:** welcome 12 guests. The day then rushes to dusk and ends with a picture of the
+  spring.
+- **Lose:** every pool goes cold (a keeper who does nothing loses in about 65 to 85 s), or dusk
+  comes first (about 5.5 minutes), which also ends on the picture.
+- **Season:** chosen on the title screen. First snow cools the pools faster and brings more
+  leaves.
+
+Files: `index.ts` (rules), `world.ts` (valley, sky, day light), `spring.ts` (pools, hearth,
+trees), `capybaras.ts`, `leaves.ts`, `keeper.ts`, `fx.ts`, `audio.ts`, `overlay.ts` and
+`textures.ts`. The design notes are in [DESIGN.md](DESIGN.md).
+
+### Install, preview, rebuild
+
+```bash
+npm ci                 # install the locked dependencies
+npm run dev            # play it with hot reload
+npm run build          # publisher source check, then the production build into dist/
+npx vite preview       # serve the built dist/ locally (default http://localhost:4173)
+```
+
+`dist/` is committed: `index.html` plus `assets/`, with relative URLs (`base: './'`), so
+it works from any static host or subpath. Rebuild it with `npm run build` after any change in
+`src/game`.
+
+### Validation (what was actually run)
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Publisher source check | `npm run build` (runs `node scan/check.mjs`) | `src/game is clean (11 files)` |
+| Typecheck | `npx tsc --noEmit -p .` | passed, no errors |
+| Production build | `npm run build` | passed; `dist/index.html`, one CSS file (10.6 kB), one JS file (755 kB, 208 kB gzip) |
+| Non-ASCII in source | `LC_ALL=C grep -nP '[^\x00-\x7F]' src/game/*.ts` | none |
+| Rules simulation | esbuild bundle of `src/game/index.ts` run in Node against a mock kit (scratch harness, not committed) | see below |
+
+The simulation drove `update(dt, input)` at 30 steps a second with a real `InputState`
+(move, use, primary, dash) and read `snapshot()` and the HUD calls:
+
+- **Idle keeper:** `kit.end({ won: false, title: 'The pools went cold' })` at 81 s in
+  Autumn and at 64 s in First snow, inside the 120 s limit.
+- **Scripted keeper** (walks hearth, tree, pool, rim, rakes on the way): won in 5 of 5 Autumn
+  runs, at 2:58 to 3:12 of play plus about 4 s of dusk and photo. In First snow it reached 10
+  of 12 by dusk and lost with "Dusk on the spring".
+- `progress` never went down in any run. `health` stayed between 0 and 1. `stats` held only
+  numbers.
+- Tuning changes made from these runs:
+  - floating leaves drift out to the rim, where the rake can reach them (`src/game/leaves.ts:159`);
+  - leaves on the moss blow away after 45 to 75 s;
+  - guests eat less often;
+  - arrivals are spaced at 10 s plus 1 s per guest, so a good run lasts more than 3 minutes.
+
+**Not performed:** every check that needs a browser. Playwright is installed, but Chromium
+cannot start on this machine (`libglib-2.0.so.0: cannot open shared object file`), and
+there is no root access to install it. That means:
+- no rendered screenshots at 320, 390 or 1440 wide;
+- no frame-rate measurement and no console check in a browser;
+- the design probe `node .imd/reads/skills/design-critic/scripts/taste.mjs --out test/scratch/taste`
+  ended at its `render` check with the same launch error.
+
+The game's visual quality, the HUD overlay's placement in the three kit layouts, and the
+30 fps target are therefore verified from source only.
+
+### Better Interface review (game-owned surfaces)
+
+Scope: what `src/game` controls. That is the theme colours, all text handed to the kit, the
+HUD canvas overlay, prompts, reduced motion, and the end-of-run text. The kit's screens and CSS
+are protected and outside this change.
+
+| Domain | Coverage | Notes |
+| --- | --- | --- |
+| Accessibility | Checked (source) | `kit.reducedMotion` skips the photo flash (`src/game/overlay.ts:103`); there is no camera shake; cold state is text plus colour; all input goes through the kit's keyboard, touch and controller paths. Focus and keyboard on the menus belong to the kit and were not reviewed. |
+| Layout | Checked (source) | The overlay is clamped and clipped to `kit.hud.layout().free` every frame. It was not rendered. |
+| Writing | Checked | One verb per action (Carry, Rake, Hurry) used the same way in prompts and on the controls screen; hints say what to do next (`src/game/index.ts:141`); end reasons are one sentence. |
+| Typography | Checked (source) | The overlay has one size and weight (12 px, 600). |
+| Colors | Checked (source), no measured contrast | Cream ink on a slate surface, a persimmon accent. Contrast was not measured: no browser. |
+| UI | Checked (source) | Pool tag states: near (opaque) and far (82%), warm and cold. |
+
+Findings fixed:
+1. MEDIUM. The leaf count was a bare orange number, so its meaning rested on colour. It now
+   reads "3 leaves" (`src/game/overlay.ts:86`).
+2. LOW. The "Cold" label could be clipped when a tag was clamped to the top of the free area.
+   It now moves below the tag (`src/game/overlay.ts:92`).
+3. MEDIUM. The player had no warning before losing to cold. A spoken warning now plays when
+   average warmth falls below 0.3 (`src/game/index.ts:407`), and a hint names the weakest
+   pool when guests stop arriving.
+
+Remaining limitations:
+- Root `index.html` is protected platform code, so the meta tags, favicon and og:image are
+  unchanged. The kit sets `document.title` to "Capybara Springs" at run time.
+- The kit's own uppercase, tracked styles in `shell.css` would be flagged by the house checks
+  (casing, tracking), but the game cannot change them.
+- Status: **Incomplete for browser verification**, complete for build, typecheck, source check
+  and rules simulation.
