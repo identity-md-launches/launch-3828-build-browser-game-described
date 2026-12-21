@@ -2,6 +2,7 @@
 // warm-stone hearth, yuzu and maple trees, lanterns, fence and the gate the
 // capybaras come in by. Everything is built from code.
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Kit } from '../platform/kit/types';
 import { groundTexture, makeRng, rockTexture, woodTexture } from './textures';
 
@@ -33,6 +34,8 @@ export interface World {
   waterLevel: number;
   /** 0 is late morning, 1 is dusk. */
   setDay(t: number): void;
+  /** The time of day last set. */
+  dayNow(): number;
   animate(dt: number, time: number): void;
   /** Light colour of the sun now, for anything that wants to match it. */
   sun: THREE.DirectionalLight;
@@ -272,6 +275,8 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
   const fruitMat = new THREE.MeshStandardMaterial({ color: 0xffcf3a, roughness: 0.55, emissive: 0x402a00, emissiveIntensity: 0.3 });
   const fruitGeo = new THREE.SphereGeometry(0.2, 12, 8);
 
+  // Every crown sways a little in the breeze.
+  const swaying: Array<{ mesh: THREE.Mesh; x: number; z: number; phase: number }> = [];
   const makeTree = (x: number, z: number, scale: number, crowns: THREE.MeshStandardMaterial[]): THREE.Group => {
     const g = new THREE.Group();
     const y = terrainHeight(x, z);
@@ -293,6 +298,7 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
       crown.castShadow = true;
       crown.receiveShadow = true;
       g.add(crown);
+      swaying.push({ mesh: crown, x: crown.position.x, z: crown.position.z, phase: x * 0.3 + z * 0.2 + i });
     }
     scene.add(g);
     obstacles.push({ x, z, r: 0.45 * scale });
@@ -451,25 +457,81 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
     }
   });
 
-  // ---- distant peaks, flat cut-outs beyond the terrain for depth -----------
-  const peakMat = new THREE.MeshBasicMaterial({ color: 0x8fa0b8, fog: true });
-  for (let i = 0; i < 9; i += 1) {
-    const a = (i / 9) * Math.PI * 2 + 0.3;
-    const peak = new THREE.Mesh(new THREE.ConeGeometry(40 + rand() * 30, 70 + rand() * 50, 5), peakMat);
-    peak.position.set(Math.cos(a) * 150, 20, Math.sin(a) * 150);
+  // ---- distant peaks: craggy, snow-capped, lit by the same sun -------------
+  const peakMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, fog: true });
+  const rockA = new THREE.Color(0x5d6676);
+  const rockB = new THREE.Color(0x7b7468);
+  const snowCol = new THREE.Color(0xf4f7fb);
+  const tint = new THREE.Color();
+  for (let i = 0; i < 11; i += 1) {
+    const a = (i / 11) * Math.PI * 2 + 0.3 + rand() * 0.2;
+    const height = 70 + rand() * 60;
+    const geo = new THREE.ConeGeometry(38 + rand() * 30, height, 9, 6);
+    const pos = geo.getAttribute('position');
+    const colors = new Float32Array(pos.count * 3);
+    const line = 0.55 + rand() * 0.15;
+    for (let k = 0; k < pos.count; k += 1) {
+      const y = pos.getY(k);
+      const up = (y + height / 2) / height;
+      if (up < 0.98) {
+        // Ridges and gullies: push each vertex in or out, more near the foot.
+        const j = 1 + (rand() - 0.5) * 0.35 * (1.2 - up);
+        pos.setX(k, pos.getX(k) * j);
+        pos.setZ(k, pos.getZ(k) * j);
+        pos.setY(k, y + (rand() - 0.5) * height * 0.04);
+      }
+      const snowy = up > line + (rand() - 0.5) * 0.12;
+      tint.copy(rockA).lerp(rockB, rand());
+      if (snowy) tint.copy(snowCol).multiplyScalar(0.92 + rand() * 0.08);
+      colors[k * 3] = tint.r;
+      colors[k * 3 + 1] = tint.g;
+      colors[k * 3 + 2] = tint.b;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+    const peak = new THREE.Mesh(geo, peakMat);
+    const d = 150 + rand() * 25;
+    peak.position.set(Math.cos(a) * d, height / 2 - 18, Math.sin(a) * d);
     peak.rotation.y = rand() * 3;
     scene.add(peak);
   }
+
+  // ---- clouds: puffs merged into a few soft banks that drift round the sky --
+  const puffs: THREE.BufferGeometry[] = [];
+  const cloudCount = quality === 'low' ? 6 : 10;
+  for (let c = 0; c < cloudCount; c += 1) {
+    const a = (c / cloudCount) * Math.PI * 2 + rand() * 0.4;
+    const d = 120 + rand() * 60;
+    const cx = Math.cos(a) * d;
+    const cz = Math.sin(a) * d;
+    const cy = 62 + rand() * 26;
+    const n = 4 + Math.floor(rand() * 4);
+    for (let k = 0; k < n; k += 1) {
+      const r = 6 + rand() * 7;
+      const puff = new THREE.IcosahedronGeometry(r, 1);
+      puff.scale(1.4, 0.55, 1);
+      puff.translate(cx + (k - n / 2) * 8 + rand() * 4, cy + rand() * 3, cz + (rand() - 0.5) * 8);
+      puffs.push(puff);
+    }
+  }
+  const cloudMat = new THREE.MeshLambertMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.35, flatShading: true, fog: false, transparent: true, opacity: 0.92 });
+  const merged = mergeGeometries(puffs);
+  for (const p of puffs) p.dispose();
+  const clouds = new THREE.Mesh(merged ?? new THREE.BufferGeometry(), cloudMat);
+  scene.add(clouds);
 
   // ---- the day ------------------------------------------------------------
   const ca = new THREE.Color();
   const cb = new THREE.Color();
   const lerpHex = (out: THREE.Color, a: number, b: number, t: number): THREE.Color => out.copy(ca.set(a)).lerp(cb.set(b), t);
   const fogColor = new THREE.Color();
+  const sunDir = new THREE.Vector3();
   let dusk = 0;
 
+  let dayNow = 0;
   const setDay = (t: number): void => {
     const day = Math.max(0, Math.min(1, t));
+    dayNow = day;
     let k = 0;
     while (k < DAY.length - 2 && day > DAY[k + 1].t) k += 1;
     const a = DAY[k];
@@ -477,7 +539,7 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
     const f = (day - a.t) / (b.t - a.t);
     const elev = a.elev + (b.elev - a.elev) * f;
     const az = a.az + (b.az - a.az) * f;
-    const dir = new THREE.Vector3(Math.cos(elev) * Math.sin(az), Math.sin(elev), Math.cos(elev) * Math.cos(az) * -1);
+    const dir = sunDir.set(Math.cos(elev) * Math.sin(az), Math.sin(elev), Math.cos(elev) * Math.cos(az) * -1);
     sun.position.copy(dir).multiplyScalar(70);
     sun.target.position.set(0, 0, 0);
     lerpHex(sun.color, a.sun, b.sun, f);
@@ -491,7 +553,10 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
     lerpHex(fogColor, a.fog, b.fog, f);
     if (scene.fog instanceof THREE.Fog) scene.fog.color.copy(fogColor);
     if (scene.background instanceof THREE.Color) scene.background.copy(fogColor);
-    peakMat.color.copy(fogColor).lerp(skyUniforms.uZenith.value, 0.35).multiplyScalar(0.92);
+    peakMat.color.set(0xffffff).lerp(fogColor, 0.25);
+    // Clouds catch the low sun: white by day, peach and rose towards dusk.
+    cloudMat.emissive.copy(fogColor).lerp(sun.color, 0.5);
+    cloudMat.color.set(0xffffff).lerp(sun.color, 0.4);
     dusk = smooth(0.7, 0.98, day);
   };
   setDay(0);
@@ -499,6 +564,12 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
   let flicker = 0;
   const animate = (dt: number, time: number): void => {
     flicker += dt;
+    clouds.rotation.y = time * 0.004;
+    const sway = kit.reducedMotion ? 0.03 : 0.09;
+    for (const c of swaying) {
+      c.mesh.position.x = c.x + Math.sin(time * 0.9 + c.phase) * sway;
+      c.mesh.position.z = c.z + Math.cos(time * 0.7 + c.phase) * sway * 0.6;
+    }
     hearthLight.intensity = 5.5 + Math.sin(flicker * 9) * 0.6 + Math.sin(flicker * 23) * 0.4;
     lampMat.emissiveIntensity = dusk * 2.2;
     for (const l of lanternLights) l.intensity = dusk * (5 + Math.sin(time * 7 + l.position.x) * 0.3);
@@ -518,6 +589,7 @@ export function buildWorld(kit: Kit, scene: THREE.Scene): World {
     bounds: BOUNDS,
     waterLevel: WATER_LEVEL,
     setDay,
+    dayNow: () => dayNow,
     animate,
     sun,
   };

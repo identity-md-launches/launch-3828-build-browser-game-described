@@ -2,9 +2,10 @@
 //
 // Pick yuzu and float them in the pools, carry warm stones from the hearth
 // to the rims, and rake away the maple leaves that drift in. The nicer the
-// spring, the more capybaras wander in. Welcome twelve before dusk and the
-// day ends with a picture of a full spring. If every pool goes cold the
-// guests pad home early, so a keeper who does nothing loses in about 90 s.
+// spring, the more capybaras wander in. Nothing can go wrong: every run ends
+// at dusk with a picture of the spring. Welcome twelve and the day hurries on
+// to that picture early, with a full spring in it. A keeper who does nothing
+// gets a quiet, empty picture at dusk.
 //
 // Stage two adds what pushes back: snow monkeys that come down off the ridge
 // to steal floating fruit (shoo them with the rake or a hurried rush), cold
@@ -70,7 +71,7 @@ const tuningFor = (id: string): Tuning => (id === 'gentle' ? GENTLE : id === 'br
 
 // The opening: each job once, in order, with a column of light over where to go.
 const LESSONS: string[] = [
-  'pick a yuzu from a yuzu tree',
+  'pick a yuzu from a tree',
   'tip the yuzu into a pool',
   'take a warm stone from the hearth',
   'set the stone on a pool rim',
@@ -371,7 +372,10 @@ function setup(kit: Kit): Game {
     herd.update(dt, clock, player.x, player.z, events);
     troop.update(dt, clock, tune.stealEvery, monkeyEvents);
     leaves.update(dt, clock, 0.35 + Math.sin(clock * 0.2) * 0.25);
+    fx.dusk(Math.max(0, Math.min(1, (world.dayNow() - 0.62) / 0.3)));
     fx.update(dt);
+    const near = Math.max(0, 1 - Math.hypot(player.x - world.hearth.x, player.z - world.hearth.z) / 12);
+    sound.hearth(playing ? near * (0.3 + fire.level()) : 0.15);
   };
 
   const finish = (): void => {
@@ -380,7 +384,7 @@ function setup(kit: Kit): Game {
     fx.flurry(0);
     sound.gale(0);
     kit.hud.counter('wind', '', null);
-    sound.play(won ? 'win' : 'lose');
+    sound.play('win');
     const results = [
       { label: 'Guests welcomed', value: `${herd.count()} of ${GOAL}` },
       { label: 'Time', value: minutes(time) },
@@ -656,7 +660,7 @@ function setup(kit: Kit): Game {
         }
 
         // Warn once when the pools are getting cold, and again after they recover.
-        if (!warnedCold && warmth() < 0.3) { warnedCold = true; hud.say('The pools are cooling fast. Fetch warm stones from the hearth.', 5); sound.play('nope'); }
+        if (!warnedCold && warmth() < 0.3) { warnedCold = true; hud.say('The pools are cooling, so guests are waiting. Fetch warm stones from the hearth.', 5); sound.play('nope'); }
         if (warnedCold && warmth() > 0.5) warnedCold = false;
 
         // The opening lessons, done by doing.
@@ -685,17 +689,17 @@ function setup(kit: Kit): Game {
           score += 100 + Math.floor((1 - day) * 200);
           endTitle = 'A full spring at dusk';
           endReason = `Twelve capybaras soaking by ${minutes(time)}. The picture of the spring goes on the wall.`;
-        } else if (warmth() <= 0.001) {
-          won = false;
-          endTitle = 'The pools went cold';
-          endReason = `With no warm water left, the ${herd.count()} guests padded home to sleep. Keep the stones coming.`;
-          finish();
         } else if (day >= 1) {
-          won = false;
+          // Dusk always ends the day well: the picture is taken, whoever came.
+          const n = herd.count();
+          won = true;
           phase = 'photo';
           phaseTime = 0;
-          endTitle = 'Dusk on the spring';
-          endReason = `The sun set with ${herd.count()} of ${GOAL} guests soaking. A quiet picture of the spring, and tomorrow is another day.`;
+          score += n * 10;
+          endTitle = n >= 8 ? 'A lively spring at dusk' : n >= 3 ? 'A cozy spring at dusk' : 'A quiet spring at dusk';
+          endReason = n === 0
+            ? 'The sun set over three steaming pools. Tomorrow the capybaras may wander in.'
+            : `The sun set with ${n} capybara${n === 1 ? '' : 's'} soaking. The picture of the spring goes on the wall.`;
         }
         placeCamera(dt, false);
       } else if (phase === 'sunset') {
@@ -731,8 +735,8 @@ function setup(kit: Kit): Game {
 
       // Read-outs.
       hud.objective(lesson < LESSONS.length && phase === 'play'
-        ? `Welcome ${GOAL} capybaras: ${herd.count()} of ${GOAL}. Next: ${LESSONS[lesson]}`
-        : `Welcome capybaras before dusk: ${herd.count()} of ${GOAL}`);
+        ? `Next: ${LESSONS[lesson]}`
+        : `Fill the spring before dusk: ${herd.count()} of ${GOAL} guests`);
       hud.meter('warmth', 'Spring warmth', warmth());
       hud.meter('fire', 'Hearth fire', fire.level());
       hud.meter('cozy', 'Coziness', Math.min(1, niceness()));
@@ -756,6 +760,7 @@ function setup(kit: Kit): Game {
         camera,
         pools: tags,
         photo: phase === 'photo' ? Math.min(1, phaseTime / 1.8) : phase === 'sunset' ? 0 : -1,
+        caption: `Capybara Springs at dusk: ${herd.count()} guest${herd.count() === 1 ? '' : 's'}`,
         reducedMotion: kit.reducedMotion,
         monkeys: phase === 'play' ? monkeyTags : [],
         frost: phase === 'play' ? Math.max(Math.min(1, blowLeft / 4), warnLeft >= 0 ? 0.25 : 0) : 0,
@@ -831,12 +836,12 @@ function setup(kit: Kit): Game {
 
 export const gameDefinition: GameDefinition = {
   title: 'Capybara Springs',
-  tagline: 'A warm mountain spring, one autumn day, and as many capybaras as it can hold.',
-  briefing: 'Float yuzu in the pools, carry warm stones from the hearth and rake the falling maple leaves into the fire. The nicer the spring, the more capybaras wander in. Shoo the snow monkeys off the fruit, ride out the cold winds and welcome twelve before dusk.',
+  tagline: 'Warm pools, floating yuzu and sleepy capybaras.',
+  briefing: 'Float yuzu, stack warm stones and rake leaves, and more capybaras wander in. Nothing can go wrong: at dusk the day ends with a picture of the spring.',
   theme: { accent: '#f29a4a', ink: '#fbf3e4', surface: '#1f2a2e' },
   actions: { use: 'Carry', primary: 'Rake', dash: 'Hurry' },
   options: [
-    { id: 'difficulty', label: 'Difficulty', choices: [{ id: 'steady', label: 'Steady' }, { id: 'gentle', label: 'Gentle' }, { id: 'brisk', label: 'Brisk' }] },
+    { id: 'difficulty', label: 'Pace', choices: [{ id: 'steady', label: 'Calm' }, { id: 'gentle', label: 'Slow' }, { id: 'brisk', label: 'Quick' }] },
     { id: 'season', label: 'Season', choices: [{ id: 'autumn', label: 'Autumn' }, { id: 'snow', label: 'First snow' }] },
   ],
   setup,

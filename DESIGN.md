@@ -13,8 +13,13 @@ spring in an autumn mountain valley from late morning to dusk. The look is soft 
 flat-shaded maples, rounded capybaras built from primitives, steam and warm light. The HUD stays
 small. The kit's objective, meters and counters carry the numbers. The game itself draws a
 small tag above each pool, a tag over each snow monkey after the fruit, a frost edge while a
-cold wind blows, and at the end the frame and flash of the dusk photo. In the world, a soft
-column of light marks the next job during the opening.
+cold wind blows, and at the end the frame, flash and caption of the dusk photo. In the world, a
+soft column of light marks the next job during the opening. Nothing can go wrong: every run
+ends at dusk (or earlier, once twelve guests are in) with that picture.
+
+The page shell (`index.html`) sets the title "Capybara Springs", a description, `theme-color`
+`#1f2a2e`, `og:title`, `og:description`, `og:image` and a favicon. The favicon and og image are
+inline SVG data URIs drawn in the theme colours, so the export has no image files.
 
 ## Colors
 
@@ -36,8 +41,9 @@ Overlay colours (`src/game/overlay.ts`), drawn on `kit.hud.canvas`:
 | Warmth bar, warm | `#ffab5c` |
 | Warmth bar, cold (below 0.3), with the word "Cold" | `#8cc4ff`, label `#d8ecff` |
 | Floating yuzu dot, filled / empty | `#ffd23f` / `rgba(255,255,255,0.2)` |
-| Leaf count text ("3 leaves") | `#ff8a5c` |
+| Leaf count text ("3 leaves"; on an upright phone a leaf shape and the number) | `#ffb08f` |
 | Photo frame | `rgba(250,244,228,a)` |
+| Photo caption plate / text | `rgba(250,244,228,0.94)` / `#2a2622` |
 | Monkey tag, approaching | plate `rgba(30,36,44,0.8)`, outline `#ff9a8a`, text `#fff4ec` |
 | Monkey tag, stealing | plate `rgba(150,40,36,0.9)`, outline `#ff9a8a`, text `#fff4ec` |
 | Frost edge (cold wind) | radial `rgba(200,230,255,0)` to `rgba(200,230,255,0.4*frost)` |
@@ -52,6 +58,9 @@ World effect colours (`fx.ts`, `fire.ts`, `index.ts`):
 | Flash: cold wind / shoo / arrival | `#9cd0ff` / `#fff0d0` / `#ffe0a0` |
 | Hearth flames (additive cones) | `#ff5a1a`, `#ff8a2a`, `#ffc04a`, `#ff6a2a`, `#ffd870` |
 | Snow on the wind | `#eef6ff` |
+| Fireflies at dusk (additive points) | `#ffe98a` |
+| Distant peaks (vertex colours, Lambert, flat) | rock `#5d6676` to `#7b7468`, snow `#f4f7fb` |
+| Clouds (Lambert, emissive tinted by fog and sun) | `#ffffff` towards the sun colour at dusk |
 | Snow monkey | coat `#9a8a7a`, face `#e0707a` |
 
 World palette (`src/game/world.ts`, `DAY` keyframes): the sky runs from `#4f8fd8` and `#cfe5f2`
@@ -62,12 +71,13 @@ in late morning to `#34417e` and `#ff9c7c` at dusk. The maples are `#d9502e`, `#
 ## Typography
 
 - The kit screens use the kit's own type, from `shell.css`. The game sets no font.
-- Overlay text has one style: `600 12px system-ui, -apple-system, Segoe UI, sans-serif`
-  (`FONT` in `overlay.ts`). It is used for the "Cold" label, the leaf count and the monkey
-  tags.
-- The game's words appear through the kit: the title "Capybara Springs", a one-line tagline, a
-  briefing of three sentences, the objective ("Welcome capybaras before dusk: n of 12", or
-  during the opening "Welcome 12 capybaras: n of 12. Next: tip the yuzu into a pool"),
+- Overlay text has two styles, both `system-ui, -apple-system, Segoe UI, sans-serif` at weight
+  600: 12 px (`FONT` in `overlay.ts`) for the "Cold" label, the leaf count and the monkey tags,
+  and 16 px (`CAPTION`) for the one caption under the dusk photo.
+- The game's words appear through the kit: the title "Capybara Springs", the tagline "Warm
+  pools, floating yuzu and sleepy capybaras.", a two-sentence briefing (35 words of prose on the
+  first screen), the objective ("Next: pick a yuzu from a tree" during the opening, then "Fill
+  the spring before dusk: n of 12 guests"),
   meter labels (Spring warmth, Hearth fire, Coziness, Daylight), counter labels (Guests,
   Basket, Leaf sack, and Cold wind while one is coming), and short `hud.say` lines.
 
@@ -79,12 +89,17 @@ in late morning to `#34417e` and `#ff9c7c` at dusk. The maples are `#d9502e`, `#
   objective, meters, counters, notice line, pause button or action buttons in the wide,
   upright or short layouts.
 - If the free box is smaller than 60 by 40 px, the overlay draws nothing.
-- When a tag sits against the top of the free box, its "Cold" label moves below the tag.
+- Pool tags keep 16 px below the top of the free box, so their "Cold" label always fits above.
+- Tags never cover one another: each pool and monkey tag is nudged up or down (in steps of its
+  height plus 6 px, up to eight tries) until it clears the tags already drawn that frame
+  (`settle` in `overlay.ts`).
 - Monkey tags (24 px tall, radius 12, as wide as the text plus 20 px) are clamped and
   clipped to the same box. A monkey behind the camera is pinned to the bottom edge.
 - The frost edge fills the free box only.
 - The photo frame and flash fill the same free box.
-- Tag size: 120 by 30 px, radius 8. The warmth bar is 5 px tall. The six fruit dots have
+- Tag size: 120 by 30 px (96 by 30 on an upright phone), radius 8.
+- The photo caption sits centred on the frame's lower edge in a 32 px tall plate. If
+  "Capybara Springs at dusk: n guests" is wider than the free box, it drops to "n guests". The warmth bar is 5 px tall. The six fruit dots have
   radius 3 and are spaced 9 px apart.
 
 ## Elevation & Depth
@@ -97,7 +112,12 @@ plate behind each tag. The depth lives in the 3D scene:
 - the hearth light and flames grow with the fire level and flare when it is fed;
 - three pooled point lights give brief coloured flashes for actions and hits;
 - snow blows across the valley during a cold wind;
-- the stone lanterns light up from about 70% of the day.
+- the stone lanterns light up from about 70% of the day;
+- fireflies drift and blink over the valley from about 62% of the day (they glow without
+  blinking and drift at 30% speed with reduced motion);
+- eleven craggy, snow-capped peaks ring the valley, lit by the same sun and hazed by the fog;
+- ten cloud banks (six on low quality) drift round the sky and turn peach and rose at dusk;
+- every tree crown sways a little in the breeze (a third as much with reduced motion).
 
 ## Shapes
 
@@ -112,7 +132,8 @@ plate behind each tag. The depth lives in the 3D scene:
   and 82% opaque otherwise. State is never shown by colour alone: cold also shows the word, and
   leaves show a number with a noun.
 - **Photo frame** (`drawOverlay` with `photo` from 0 to 1): a cream frame closes in, and a white
-  flash plays between 0.45 and 0.8. The flash is skipped when `kit.reducedMotion` is set.
+  flash plays between 0.45 and 0.8. The flash is skipped when `kit.reducedMotion` is set. Once
+  the frame is closed, a caption reads "Capybara Springs at dusk: n guests".
 - **Monkey tag** (`drawOverlay`, `monkeys`): "Monkey" on the slate plate while one is coming,
   and "Monkey stealing yuzu" on a red plate while it is at a pool.
 - **Frost edge** (`drawOverlay`, `frost`): a quarter strength during a wind warning, full
@@ -121,7 +142,11 @@ plate behind each tag. The depth lives in the 3D scene:
   the next lesson's tree, pool, rim or hearth. Hidden once the lessons are done.
 - **Kit read-outs** (`index.ts`): objective; meters Spring warmth (also `snapshot().health`),
   Hearth fire, Coziness and Daylight; counters Guests, Basket, Leaf sack and Cold wind.
-- **Title options**: Difficulty (Steady, Gentle, Brisk) and Season (Autumn, First snow).
+- **Title options**: Pace (Calm, Slow, Quick; ids `steady`, `gentle`, `brisk`) and Season
+  (Autumn, First snow). The short labels keep the segmented control inside a 320 px screen.
+- **End screen** (`kit.end`): always `won: true`. The title is "A full spring at dusk" with
+  twelve guests, and otherwise "A lively spring at dusk" (8 or more), "A cozy spring at dusk"
+  (3 or more) or "A quiet spring at dusk". It has six result lines.
 - **Prompts**: `hud.say` names the key for the device in use (E, controller X, or "Carry" on
   touch) and the action, for example "E: take a warm stone".
 - **Actions** (`gameDefinition.actions`): use is Carry, primary is Rake and dash is Hurry.
@@ -133,8 +158,11 @@ plate behind each tag. The depth lives in the 3D scene:
   `free` values. The game copies no sizes from `shell.css`.
 - Render targets: the game has no post-processing pipeline. It uses the kit's default render,
   so it never sizes a target or sets the pixel ratio.
-- Quality scaling: low quality cuts the snow from 700 flakes to 300, and terrain segments (150 instead of 220), pines (140, 240
+- Quality scaling: low quality cuts the fireflies from 90 to 36, the cloud banks from 10 to 6,
+  the snow from 700 flakes to 300, and terrain segments (150 instead of 220), pines (140, 240
   or 340), grass tufts (300, 700 or 1200), steam per pool (24 instead of 48), sparkles (50
   instead of 90), maximum leaves (180 instead of 260) and lantern lights (2 instead of 4).
-- These layouts were written for the wide, upright and short shapes but were not seen in a
-  browser on this machine (see README.md, Validation).
+- Upright phone: smaller pool tags (96 px), and a leaf shape with the number instead of the word.
+- Seen in headless Chromium at 1280 by 720, 390 by 844 (touch) and 844 by 390 (touch) during
+  play, and on the title screen at 320, 390 and 1440 wide (see README.md, Validation). Nothing the
+  game draws overlapped the kit's pieces or left the screen.

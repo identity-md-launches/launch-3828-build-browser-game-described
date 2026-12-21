@@ -8,7 +8,7 @@ One kit serves every kind of game. The brief of each job says which kind it is b
 (an adventure, an arcade game, a joke game, a puzzle, a calm place, or whatever its
 creator described) and with that how long a run is, how it ends and what it is scored on.
 
-The sample game is Lamplight: a lamplighter crossing a fogbound ruin at night.
+The game in this repository is Capybara Springs (described below).
 
 ## Run it
 
@@ -72,8 +72,9 @@ Read [TEMPLATE_RULES.md](TEMPLATE_RULES.md) first. In short:
 ## Capybara Springs (the game in `src/game`)
 
 You look after a mountain hot spring for capybaras through one autumn day. The warmer, fruitier
-and tidier the spring, the more capybaras wander in. Welcome twelve and the day hurries to dusk,
-where the run ends on a picture of the spring.
+and tidier the spring, the more capybaras wander in. Nothing can go wrong: there is no way to
+lose. The day always ends at dusk with a picture of the spring. Welcome twelve and the day
+hurries on to that picture early.
 
 **Actions** (each one is used):
 
@@ -116,26 +117,45 @@ where the run ends on a picture of the spring.
   come from guest 5, and leaves fall faster as the day goes on.
 - **Peak.** The ninth guest brings the *evening chill*: the strongest wind of the day
   (1.25 times as strong, with a longer warning) and an extra monkey at once.
-- **End.** With twelve guests the day rushes to dusk and the picture is taken (won). If dusk
-  comes first, it also ends on the picture (not won). If every pool goes cold, the guests go
-  home (lost).
+- **End.** With twelve guests the day rushes to dusk and the picture is taken. If dusk comes
+  first, it also ends on the picture. Either way the end screen counts it as finished
+  (`won: true`) and is titled by how full the spring was: full (12), lively (8+), cozy (3+) or
+  quiet. Cold pools only make guests wait. They never end the run.
 
 **Options on the title screen:**
 
-| Difficulty | Day length | Cooling | Monkey steals every | Monkeys at once | Wind chill | Wind every | Warning |
+| Pace | Day length | Cooling | Monkey steals every | Monkeys at once | Wind chill | Wind every | Warning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Steady (default) | 380 s | x1.0 | 3.8 s | up to 2 | 0.16 | ~70 s | 11 s |
-| Gentle | 420 s | x0.88 | 5.5 s | up to 2 | 0.10 | ~85 s | 14 s |
-| Brisk | 340 s | x1.18 | 2.7 s | up to 3 | 0.22 | ~58 s | 8 s |
+| Calm (default, id `steady`) | 380 s | x1.0 | 3.8 s | up to 2 | 0.16 | ~70 s | 11 s |
+| Slow (id `gentle`) | 420 s | x0.88 | 5.5 s | up to 2 | 0.10 | ~85 s | 14 s |
+| Quick (id `brisk`) | 340 s | x1.18 | 2.7 s | up to 3 | 0.22 | ~58 s | 8 s |
 
 The Season option is separate. First snow cools the pools 1.3 times as fast and brings more
 leaves.
 
 **HUD:**
-- Objective: the goal and the guest count, plus the next lesson during the opening.
+- Objective: the next lesson during the opening ("Next: pick a yuzu from a tree"), then
+  "Fill the spring before dusk: n of 12 guests".
 - Meters: Spring warmth (this is `health`), Hearth fire, Coziness, Daylight.
 - Counters: Guests, Basket, Leaf sack, and Cold wind while one is coming.
-- Overlay (`overlay.ts`): a tag over each pool, monkey tags, the frost edge and the photo frame.
+- Overlay (`overlay.ts`): a tag over each pool, monkey tags, the frost edge, and the photo frame
+  with its caption.
+
+**Sound** (`audio.ts`, all generated, all into `kit.audio.out`):
+- The bed never stops. A soft pad on D and A breathes, opens up as the spring fills and drops
+  a tone at dusk. Under it run the stream, the wind, birdsong, a plucked pentatonic melody that
+  grows fuller with more guests, and crickets at dusk.
+- The hearth crackles when the keeper is near it, louder when the fire burns high.
+- Every event has its own sound: pick, stone, plop, hiss, rake, guest squeak, arrival chord,
+  shoo, monkey chatter, stoke, wind warning, chill, lesson chime, camera shutter and the closing
+  phrase.
+
+**Look** (stage 3): a shadowing sun that moves from late morning to dusk, sky and fog that
+follow it, snow-capped peaks, drifting clouds that colour at sunset, steam, flames, falling
+maple leaves, snow on cold winds, swaying tree crowns, lanterns and fireflies at dusk.
+`kit.quality` scales shadow maps, terrain, trees, grass, particles, clouds and lantern lights.
+`kit.reducedMotion` dims the light bursts, skips the photo flash, slows the fireflies and stops
+them blinking, and calms the tree sway. The scene has about 169,000 triangles on high quality.
 
 Every action answers right away in motion and light:
 - Picking, taking a stone, tipping, raking, stoking the fire, shooing and a guest arriving each
@@ -162,82 +182,102 @@ npx vite preview       # serve the built dist/ locally (default http://localhost
 works from any static host or subpath. `dist/` is in `.gitignore`, so add it with
 `git add -f dist` after `npm run build`.
 
-### Validation (stage 2, what was actually run)
+### Validation (stage 3, what was actually run)
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Publisher source check | `npm run check` / first step of `npm run build` | `src/game is clean (13 files)` |
+| Publisher source check | `npm run check` (also the first step of `npm run build`) | `src/game is clean (13 files)` |
 | Typecheck | `npx tsc --noEmit -p .` | passed, no errors |
-| Production build | `npm run build` | passed. Wrote `dist/index.html`, one CSS file (10.6 kB) and one JS file (770 kB, 213 kB gzip) |
-| Non-ASCII outside comments | `LC_ALL=C grep -nP '[^\x00-\x7F]' src/game/*.ts` | none |
-| Rules simulation | esbuild bundle of `src/game/index.ts` run in Node against a mock kit, with a scripted keeper (scratch harness, not committed) | see below |
+| Production build | `npm run build` | passed: `dist/index.html`, one CSS file (10.6 kB) and one JS file (781 kB, 216 kB gzip), all with relative `./assets/` URLs |
+| Rules simulation | `src/game` bundled with esbuild and run in Node against a mock kit, 30 steps a second (scratch harness, not committed) | see below |
+| Design probe | `node .imd/reads/skills/design-critic/scripts/taste.mjs --out test/scratch/taste`, with Playwright 1.x and headless Chromium installed under `$TMPDIR` | 14 of 16 checks pass (see below) |
+| Browser playtest | Playwright script against `npx vite preview`: click or tap Play, then walk, Carry and Rake by keyboard on wide, and tap Carry on the phone sizes | see below |
 
-The harness ran `update(dt, input)` at 30 steps a second with a real `InputState` (move,
-use, primary, dash). It checked `snapshot()` every step and failed the run if `progress` ever
-went down. None did. The scripted keeper is crude: no camera, straight-line walking, and fixed
-priorities (shoo nearby monkeys, carry up to four stones to the coldest pool, keep fruit up, rake
-leafy pools, feed the fire).
-
-Final source:
+Rules simulation (final source):
 
 | Run | Result |
 | --- | --- |
-| Idle keeper, Gentle / Steady / Brisk (Autumn) | cold loss at 99 s / 82 s / 65 s |
-| Idle keeper, Steady, First snow | cold loss at 68 s |
-| Gentle, Autumn | won at 3:02; one run reached dusk (7:02) one guest short |
-| Steady, Autumn | won at 3:36. Three runs reached dusk (6:22) with 11 or fewer guests. An earlier batch on the same tuning won 2 of 4 (3:02, 3:18) |
-| Brisk, Autumn | cold loss at 4:32 with 10 of 12 (the bot has not won Brisk) |
-| Steady, First snow | cold loss at 6:04 |
+| Idle keeper, Calm | ended at dusk (6:22): "A cozy spring at dusk", 5 guests, `won: true` |
+| Scripted keeper, Calm | full spring at 3:02 and 3:16 in two runs, and 11 guests at dusk ("A lively spring at dusk") in a third |
+| Scripted keeper, Slow | full spring at 3:02 and 3:36 |
+| Scripted keeper, Quick, First snow | full spring at 3:12 to 4:06 in some runs, and 11 guests at dusk in others |
 
-- The opening lessons all completed in about 75 s.
-- Monkeys began at guest 3, cold winds at guest 5, and the evening chill at guest 9 in every run.
-- The bot's losses come from slow trips. It carries one load at a time and walks into rocks.
-  A player who fills the basket and feeds the fire before each wind should win Steady. Brisk is
-  meant as a challenge.
+- In every run, `progress` never went down, and every run ended at dusk or with a full spring.
+  There is no loss.
+- Every frame, the harness recorded each text, rounded-rect and dot position the overlay drew
+  while it cycled the wide (1280 by 720), upright (390 by 844) and short (844 by 390) layouts.
+  None fell outside `layout().free`. (Right-aligned text is anchored at its right edge. The
+  first run counted these as outside until the check was corrected.)
+- Triangle count of the visible scene: 168,892 on high quality.
 
-Tuning changed during these runs:
-- cold-wind strength lowered (0.27 to 0.16 on Steady);
-- the peak brings one extra monkey, not two;
-- each guest asks for a little less coziness;
-- a stone adds 0.4 warmth (0.6 when hot);
-- the day is longer (380 s on Steady).
+Browser playtest (headless Chromium, SwiftShader software WebGL, no GPU):
 
-**Not performed:** every check that needs a browser.
-- Playwright cannot load here. The design probe
-  `node .imd/reads/skills/design-critic/scripts/taste.mjs --out test/scratch/taste` stopped at
-  its `render` check ("Playwright is not installed where this script can find it"). The home
-  directory is outside this sandbox, and the stage 1 run found that Chromium cannot start on
-  this machine (missing `libglib-2.0`).
-- So there are no screenshots at 320, 390 or 1440 wide, and no frame-rate or console check.
-- The new lights, flames, snow, beacon and overlay tags were checked from source only.
+| View | Result |
+| --- | --- |
+| 1280 by 720, keyboard | Played. HUD, pool tags and notice line are all clear of each other. No page scroll. |
+| 390 by 844, touch | Played. Pool tags sit between the objective and the notice line. The touch buttons, meters and counters are clear. |
+| 844 by 390, touch | Played. Counters are in the top row, buttons bottom right, pool tags in the middle band. |
 
-### Better Interface review (game-owned surfaces, stage 2)
+- Console: only the browser's warning that audio waits for a user gesture (the kit resumes it
+  on Play). No script errors, no failed local files, and no request to any other origin.
+- Frame rate: 10 to 16 fps under CPU software rendering. This says nothing about a GPU laptop.
+  **30 fps at 1280 by 720 on a mid-range laptop was not measured.** The kit caps the pixel
+  budget by quality, and the scene keeps to one shadowing light, instanced trees, grass, rocks
+  and leaves, and a fixed pool of three flash lights.
+- One observed defect was fixed: on the upright phone the objective ran to four lines. It is now
+  "Next: ..." during the opening and one short line afterwards.
 
-Scope: what `src/game` controls. That is the theme, all text handed to the kit, the HUD canvas
-overlay, prompts, reduced motion and the end text. The kit's screens, CSS and root
-`index.html` are protected.
+Design probe results (after fixes):
+- Pass: render, layout (no horizontal scroll at 320, 390 or 1440, no overlap, nothing cut off),
+  targets, contrast (measured text), eyebrows, type-sizes, type-faces, glyphs, slogans,
+  repetition, copy-budget (35 words of prose on the first screen), chrome, motion, share
+  (title, favicon, og:title, og:image, description).
+- Fail, not fixable from the game: **casing** and **tracking**. The kit's `shell.css`
+  (protected platform code) sets uppercase and wide letter-spacing on the title, tagline,
+  option labels and buttons.
+- The 390 screenshot shows the title, tagline, briefing, both options and Play on the first
+  screen over the live 3D spring.
+
+### Better Interface review (stage 3)
+
+Scope: what `src/game` and the page shell control. That covers the theme, all text handed to the
+kit, the HUD canvas overlay, prompts, reduced motion, the end text and `index.html` metadata.
+The kit's screens and CSS are protected.
 
 | Domain | Coverage | Notes |
 | --- | --- | --- |
-| Accessibility | Checked (source) | Monkey tags say "Monkey" / "Monkey stealing yuzu", so colour is not the only cue (`src/game/overlay.ts:105`). The cold wind has text, a counter and sound as well as frost. With reduced motion, light flashes drop to 40% (`src/game/fx.ts`) and the photo flash is skipped. There is no camera shake. |
-| Layout | Checked (source) | Monkey tags and frost are clamped and clipped to `layout().free` like the pool tags. A tag for a monkey behind the camera is pinned to the bottom edge of the free box. |
-| Writing | Checked | One verb per action, used the same way in prompts and lessons. Lessons say what to do next ("Next: tip the yuzu into a pool"). The cold wind gives a time and a remedy. |
-| Typography | Checked (source) | The overlay still has one style (12 px, 600). Kit text sizes are the kit's. |
-| Colors | Checked (source), no measured contrast | A stealing monkey is a deep red plate with cream text. Others use the slate plate. Contrast was not measured. |
-| UI | Checked (source) | Beacon states: shown for the current lesson, hidden once the lessons are done. The Cold wind counter appears only while a wind is coming. |
+| Accessibility | Source and browser | State is never shown by colour alone: "Cold", the leaf counts and "Monkey stealing yuzu" are words or numbers. Reduced motion dims the light bursts, skips the photo flash, slows the fireflies and stops them blinking, and calms the tree sway (`src/game/fx.ts`, `src/game/world.ts`). There is no camera shake. The probe measured contrast on kit text: passed. Text over the 3D scene was not measured. |
+| Layout | Source, harness and browser | Every overlay piece stays inside `layout().free` (harness, three shapes), and tags no longer overlap one another (`src/game/overlay.ts`, `settle`). Screenshots at three sizes show no overlap with kit pieces. |
+| Writing | Checked | The objective now names the next action. The briefing states the theme and how the day ends, in 28 words. Pace labels are plain words. No abbreviations: the upright leaf count uses an icon, not "lf". |
+| Typography | Source and probe | Overlay: 12 px and 16 px, weight 600, one family. The probe counts 2 recurring sizes. |
+| Colors | Source and probe | Caption: dark `#2a2622` on cream. Leaf count lightened to `#ffb08f` on the slate plate. |
+| UI | Browser | The first screen at 390 shows the product and Play. Share metadata is complete. |
 
-Findings fixed in this stage:
-1. MEDIUM. The difficulty option was labelled "Pace", which hid what it was. It is now
-   "Difficulty" (`src/game/index.ts`, `options`).
-2. MEDIUM. The light bursts on every action ignored reduced motion. They are now dimmed to 40%
-   (`src/game/fx.ts`, `flash`).
-3. LOW. The Score counter competed with four counters on a phone. It was removed: the score
-   still shows on the end screen through `snapshot().score`.
+Findings fixed in this stage (`file:line` at the time of the fix):
+1. HIGH, fit with the brief. The creator says "Nothing can go wrong", but the run could be lost
+   when every pool went cold (`src/game/index.ts`, the `warmth() <= 0.001` branch). It was
+   removed. Dusk now always ends on the picture, with `won: true`.
+2. HIGH, layout. At 320 wide the third Difficulty segment ("Brisk") was cut off by 59 px
+   (probe). The option is now Pace (Calm, Slow, Quick) (`src/game/index.ts`, `options`).
+3. MEDIUM, writing. There were 72 words of prose on the first screen (bar 60). The tagline and
+   briefing are rewritten: 35 words.
+4. MEDIUM, layout. Pool tags and monkey tags could overlap on a small screen. They are now
+   nudged clear (`src/game/overlay.ts`, `settle`).
+5. MEDIUM, layout. The objective wrapped to four lines on an upright phone (playtest
+   screenshot). It was shortened.
+6. MEDIUM, share. `index.html` had the default title "Game" and no description, favicon,
+   og:title or og:image. All were added.
+7. LOW, atmosphere. The distant peaks were flat, single-colour cut-outs. They are now lit, craggy
+   and snow-capped (`src/game/world.ts`).
 
 Remaining limitations:
-- On a small upright phone, monkey tags can overlap pool tags.
-- Root `index.html` is protected platform code, so its title, favicon, description and og tags
-  are the template's. The kit sets the document title at run time.
-- The kit's own uppercase, tracked styles in `shell.css` cannot be changed by the game.
-- Status: **incomplete for browser verification**. Build, typecheck, source check and rules
-  simulation are complete.
+- Casing and tracking come from the kit's protected CSS.
+- The og:image is an inline SVG data URI. Some link unfurlers fetch only absolute http(s) image
+  URLs, which a static export pinned to an unknown address cannot provide.
+- The frame rate on real GPU hardware and audio by ear were not checked. The sound was checked
+  from source and by running it against the mock and real (headless) AudioContext without
+  errors.
+- Controller input was not driven in the browser. It reaches the game through the same
+  `InputState` as keyboard and touch.
+- The publisher rebuilds from `src/game` with its own platform files, so its build of the game
+  uses its own `index.html`.

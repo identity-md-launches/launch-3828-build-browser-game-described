@@ -16,6 +16,8 @@ export interface Fx {
   beacon(x: number, z: number, y: number, visible: boolean): void;
   /** Snow blowing over the valley on a cold wind, 0 to 1. */
   flurry(amount: number): void;
+  /** How far into dusk it is, 0 to 1: fireflies come out over the pools. */
+  dusk(amount: number): void;
   ring: THREE.Mesh;
   ringMaterial: THREE.MeshBasicMaterial;
   update(dt: number): void;
@@ -80,6 +82,28 @@ export function buildFx(kit: Kit, scene: THREE.Scene): Fx {
   scene.add(snow);
   let snowAmount = 0;
 
+  // Fireflies at dusk: soft additive points that drift and blink round the valley.
+  const flies = kit.quality === 'low' ? 36 : 90;
+  const flyArr = new Float32Array(flies * 3);
+  const flyHome = new Float32Array(flies * 3);
+  for (let i = 0; i < flies; i += 1) {
+    const a = Math.random() * Math.PI * 2;
+    const r = 3 + Math.random() * 20;
+    flyHome[i * 3] = Math.cos(a) * r;
+    flyHome[i * 3 + 1] = 0.6 + Math.random() * 2.2;
+    flyHome[i * 3 + 2] = Math.sin(a) * r - 1;
+  }
+  flyArr.set(flyHome);
+  const flyGeo = new THREE.BufferGeometry();
+  flyGeo.setAttribute('position', new THREE.BufferAttribute(flyArr, 3));
+  const flyMaterial = new THREE.PointsMaterial({ map: puffMap, color: 0xffe98a, size: 0.32, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending });
+  const fireflies = new THREE.Points(flyGeo, flyMaterial);
+  fireflies.frustumCulled = false;
+  fireflies.visible = false;
+  scene.add(fireflies);
+  let duskAmount = 0;
+  let flyT = 0;
+
   return {
     ring,
     ringMaterial,
@@ -98,6 +122,7 @@ export function buildFx(kit: Kit, scene: THREE.Scene): Fx {
       if (visible) beam.position.set(x, y, z);
     },
     flurry(amount) { snowAmount = amount; },
+    dusk(amount) { duskAmount = amount; },
     heart(x, y, z) {
       const s = take();
       s.on = true;
@@ -152,6 +177,21 @@ export function buildFx(kit: Kit, scene: THREE.Scene): Fx {
           if (snowArr[i * 3] > 25) snowArr[i * 3] -= 50;
         }
         snowGeo.attributes.position.needsUpdate = true;
+      }
+      flyT += dt;
+      fireflies.visible = duskAmount > 0.02;
+      if (fireflies.visible) {
+        // Less motion asked for: they glow and drift slowly but do not blink.
+        const blink = kit.reducedMotion ? 1 : 0.65 + Math.sin(flyT * 2.3) * 0.35;
+        flyMaterial.opacity = duskAmount * blink;
+        const pace = kit.reducedMotion ? 0.3 : 1;
+        for (let i = 0; i < flies; i += 1) {
+          const t = flyT * pace + i * 1.7;
+          flyArr[i * 3] = flyHome[i * 3] + Math.sin(t * 0.37) * 1.6;
+          flyArr[i * 3 + 1] = flyHome[i * 3 + 1] + Math.sin(t * 0.61) * 0.5;
+          flyArr[i * 3 + 2] = flyHome[i * 3 + 2] + Math.cos(t * 0.29) * 1.6;
+        }
+        flyGeo.attributes.position.needsUpdate = true;
       }
       for (const s of sparks) {
         if (!s.on) continue;

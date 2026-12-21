@@ -11,6 +11,8 @@ export interface Sound {
   play(name: SoundName): void;
   /** How hard the cold wind blows, 0 to 1. */
   gale(level: number): void;
+  /** How loud the hearth fire is where the keeper stands, 0 to 1. */
+  hearth(level: number): void;
 }
 
 // A pentatonic scale over D, for the plucked melody.
@@ -68,6 +70,31 @@ export function createSound(kit: Kit): Sound {
   wind.connect(windFilter).connect(windGain).connect(master);
   wind.start(0, 0.7);
 
+  // The bed: a soft, slowly breathing pad on D and A that never stops, warmer as the spring fills.
+  const padFilter = ctx.createBiquadFilter();
+  padFilter.type = 'lowpass';
+  padFilter.frequency.value = 520;
+  padFilter.Q.value = 0.4;
+  const padGain = ctx.createGain();
+  padGain.gain.value = 0.0001;
+  padFilter.connect(padGain);
+  padGain.connect(master);
+  const padSend = ctx.createGain();
+  padSend.gain.value = 0.5;
+  padGain.connect(padSend).connect(reverb);
+  const padOsc: OscillatorNode[] = [];
+  [[146.83, -4], [146.83, 5], [220.0, -3], [293.66, 4], [73.42, 0]].forEach(([f, cents]) => {
+    const o = ctx.createOscillator();
+    o.type = f < 100 ? 'sine' : 'triangle';
+    o.frequency.value = f;
+    o.detune.value = cents;
+    const g = ctx.createGain();
+    g.gain.value = f < 100 ? 0.5 : 0.22;
+    o.connect(g).connect(padFilter);
+    o.start();
+    padOsc.push(o);
+  });
+
   const env = (g: GainNode, at: number, peak: number, attack: number, decay: number): void => {
     g.gain.setValueAtTime(0.0001, at);
     g.gain.linearRampToValueAtTime(peak, at + attack);
@@ -123,6 +150,10 @@ export function createSound(kit: Kit): Sound {
   let windPhase = 0;
   let step = 0;
   let galeLevel = 0;
+  let hearthLevel = 0;
+  let crackleIn = 0.5;
+  let cricketIn = 2;
+  let padPhase = 0;
 
   return {
     update(dt, cozy, dusk, walking) {
@@ -131,6 +162,24 @@ export function createSound(kit: Kit): Sound {
       windGain.gain.setTargetAtTime(0.03 + 0.03 * (0.5 + 0.5 * Math.sin(windPhase * 0.23)) + galeLevel * 0.16, now, 0.5);
       windFilter.frequency.setTargetAtTime(400 + galeLevel * 900 + Math.sin(windPhase * 1.7) * galeLevel * 300, now, 0.3);
       streamFilter.frequency.setTargetAtTime(800 + Math.sin(windPhase * 0.7) * 200, now, 0.3);
+      // The pad breathes, opens up as the spring fills and drops a tone at dusk.
+      padPhase += dt;
+      padGain.gain.setTargetAtTime(0.022 + cozy * 0.022 + Math.sin(padPhase * 0.31) * 0.006, now, 1.2);
+      padFilter.frequency.setTargetAtTime(420 + cozy * 380 + Math.sin(padPhase * 0.17) * 80 - dusk * 120, now, 1.0);
+      padOsc[2].frequency.setTargetAtTime(dusk > 0.5 ? 196.0 : 220.0, now, 2.0);
+      // The hearth crackles when the keeper is near it, more when it burns high.
+      crackleIn -= dt;
+      if (hearthLevel > 0.03 && crackleIn <= 0) {
+        crackleIn = 0.05 + Math.random() * (0.5 / (0.3 + hearthLevel));
+        burst('highpass', 1800 + Math.random() * 2500, 0.8, 0.02 + hearthLevel * 0.07 * Math.random(), 0.001, 0.03 + Math.random() * 0.05, now + 0.01);
+      }
+      // Crickets as the light goes.
+      cricketIn -= dt;
+      if (dusk > 0.25 && cricketIn <= 0) {
+        cricketIn = 0.9 + Math.random() * 1.6;
+        const f = 4200 + Math.random() * 600;
+        for (let i = 0; i < 3; i += 1) tone('sine', f, 0.012 * dusk, 0.004, 0.035, f, now + 0.02 + i * 0.06, 0.25);
+      }
       melodyIn -= dt;
       if (melodyIn <= 0) {
         // Slow phrases: more notes and a lower answering note as the spring fills.
@@ -147,6 +196,7 @@ export function createSound(kit: Kit): Sound {
       }
     },
     gale(level) { galeLevel = level; },
+    hearth(level) { hearthLevel = level; },
     play(name) {
       const t = ctx.currentTime + 0.01;
       switch (name) {
